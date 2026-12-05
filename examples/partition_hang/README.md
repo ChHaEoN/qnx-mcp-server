@@ -95,5 +95,13 @@ server only reads.
 ## Status
 
 Checked on the local x86_64 QEMU guest with the responder on the same guest:
-the three rows of the table above, and the `pidin` states shown. Not yet run
-across two partitions, and the late-response path has not been exercised.
+the three rows of the table above, and the `pidin` states shown.
+
+Also checked across two local virtual machines: the QNX side on the x86_64
+QEMU guest, and the responder built with `gcc -static` in an aarch64 Linux
+guest under QEMU. The fault, `--fixed` and healthy runs gave `DEMO_HANG`,
+`DEMO_DEGRADED` and `DEMO_OK`, the responder logged the withheld request, and
+the four tools passed on the QNX side during the fault. `list_processes`
+reports the bridge's wait as `not_visible`, because `io-sock` belongs to
+another user. Not yet run under a hypervisor, and the late-response path has
+not been exercised.
