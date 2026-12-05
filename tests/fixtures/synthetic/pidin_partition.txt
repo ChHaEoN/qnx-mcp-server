@@ -1,0 +1,5 @@
+pid | tid | prio | STATE | Blocked | name
+610 | 1 | 10r | REPLY | 1 | /data/demo/partition_launch
+620 | 1 | 10r | REPLY | 99 | /data/demo/ivi_bridge
+630 | 1 | 10r | REPLY | 620 | /data/demo/cluster_svc
+630 | 2 | 10r | NANOSLEEP | | /data/demo/cluster_svc
