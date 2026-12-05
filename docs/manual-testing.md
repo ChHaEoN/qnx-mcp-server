@@ -171,7 +171,28 @@ It made eight calls and reported the callback-before-reply deadlock. Its
 citations of the `MsgSend` and `MsgReply` statements in `peer_a.c` and `peer_b.c`
 matched the staged files, and it proposed replying before the callback, as the
 fixed branch does. It noted the same friction as the x86_64 runs:
-- `read_file` cannot list a directory, so it had to guess file names.
+- `read_file` could not list a directory, so it had to guess file names. The
+  directory listing below was added afterwards.
 - Peer TIDs are unknown.
 - `wait_analysis` keeps A's idle `RECEIVE` thread on another channel as a
   candidate end.
+
+## Directory listing and line numbers
+
+On November 17, 2026, `read_file` was checked through a stdio client on the
+same QEMU guest as `qnxuser`, with the cluster sample staged and a test symlink
+added to its directory:
+
+- Listing the read root returned its `cluster` directory. Listing `cluster`
+  returned the binaries, sources and symlink sorted by name, with file sizes.
+  The symlink was reported as `symlink`, and reading it returned `path_denied`.
+- Listing the root's parent was denied before the server contacted the target.
+- A page of `vehicle_fusion.c` that starts at a line boundary reported the same
+  `first_line` as the local copy. `line_numbers` numbered the page from there.
+- The audit log contained no entry names, paths or file contents.
+
+On November 19, 2026, the same checks passed on the aarch64 QEMU virt guest
+with the aarch64 build of the cluster sample. The listing sizes matched the local
+binaries and sources, and a listing `offset` of 5 started at the sixth name. A
+mid-line offset reported the line that contains it. That check ran before the
+`uname -p` change above was merged, so `system_info` was not part of it.
