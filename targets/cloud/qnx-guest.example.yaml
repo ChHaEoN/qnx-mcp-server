@@ -1,0 +1,10 @@
+# Placeholder values. The host connects to this address on the private host-guest link.
+target_id: qnx-guest
+host: 198.51.100.2
+port: 22
+user: qnxuser
+key_path: ~/.config/qnx-mcp/cloud/guest_ed25519
+known_hosts: ~/.config/qnx-mcp/cloud/known_hosts
+arch: aarch64
+read_roots:
+  - /home/qnxuser/mcp

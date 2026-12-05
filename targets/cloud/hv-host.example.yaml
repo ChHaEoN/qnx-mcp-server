@@ -1,0 +1,10 @@
+# Placeholder values (RFC 5737 documentation address). Use a non-root account.
+target_id: hv-host
+host: 192.0.2.10
+port: 22
+user: qnxuser
+key_path: ~/.config/qnx-mcp/cloud/host_ed25519
+known_hosts: ~/.config/qnx-mcp/cloud/known_hosts
+arch: aarch64
+read_roots:
+  - /tmp/qnx-mcp-demo

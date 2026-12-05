@@ -24,7 +24,9 @@
 - The cockpit sample spans both guests: a QNX service waits on a request the
   Linux guest never answers, while a heartbeat stays alive.
 - Named target sets bound at startup, so the four tools can read the hypervisor
-  host, the QNX guest and optional Linux processes and logs.
+  host and the QNX guest. The set loader and routing exist and pass synthetic
+  tests ([target sets](docs/target-sets.md)); they are not yet checked on a
+  real host. Optional Linux process and log reads are not built.
 - Diagnosis stays read-only; the developer applies and reruns the fix manually.
 
 ## Out of scope

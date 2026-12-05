@@ -1,0 +1,12 @@
+# Placeholder values. A Linux target is bound so the assistant knows the partition exists;
+# the four QNX tools refuse it with unsupported_on_target.
+target_id: linux-guest
+os: linux
+host: 198.51.100.3
+port: 22
+user: diag
+key_path: ~/.config/qnx-mcp/cloud/linux_ed25519
+known_hosts: ~/.config/qnx-mcp/cloud/known_hosts
+arch: aarch64
+read_roots:
+  - /var/lib/cockpit-demo

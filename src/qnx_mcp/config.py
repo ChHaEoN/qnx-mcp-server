@@ -1,10 +1,18 @@
-"""A single developer-selected target profile, bound for the process lifetime."""
+"""Developer-selected target profiles, bound for the process lifetime.
 
+One process serves either a single profile (the November API) or an immutable named target
+set: a few profiles under fixed names, an optional fixed SSH jump route per target and a
+manually verified endpoint map. Tools can only pick one of the bound names.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .policy import DENIED_ROOTS, remote_path
 
@@ -27,6 +35,8 @@ class UtilityPaths(BaseModel):
 class TargetProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     target_id: str = Field(default="qemu", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    # A Linux target is bound for evidence boundaries only: no QNX command runs there.
+    os: Literal["qnx", "linux"] = "qnx"
     host: str = Field(default="127.0.0.1", pattern=r"^[A-Za-z0-9:][A-Za-z0-9_.:-]{0,252}$")
     port: int = Field(default=22222, ge=1, le=65535)
     user: str = Field(default="qnxuser", pattern=r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
@@ -86,14 +96,123 @@ class ProfileLoader(yaml.SafeLoader):
         return mapping
 
 
+def read_yaml(path: Path) -> object:
+    with path.open("rb") as source:
+        raw = source.read(65_537)
+    if len(raw) > 65_536:
+        raise ValueError("Target file exceeds 64 KiB")
+    return yaml.load(raw, Loader=ProfileLoader)
+
+
 def load_profile(path: Path | None) -> TargetProfile:
     if path is None:
         return TargetProfile().local_paths(Path.cwd())
     path = path.expanduser().resolve()
-    with path.open("rb") as source:
-        raw = source.read(65_537)
-    if len(raw) > 65_536:
-        raise ValueError("Target profile exceeds 64 KiB")
-    return TargetProfile.model_validate(yaml.load(raw, Loader=ProfileLoader)).local_paths(
-        path.parent
+    return TargetProfile.model_validate(read_yaml(path)).local_paths(path.parent)
+
+
+TargetName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,31}$")]
+ShortText = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]*$")]
+
+
+class TargetEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    profile: str = Field(min_length=1, max_length=1024)
+    jump: TargetName | None = None
+
+
+class Endpoint(BaseModel):
+    """A manually verified cross-partition link. It documents, it never routes a tool call."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    name: TargetName
+    from_target: TargetName
+    to_target: TargetName
+    transport: ShortText
+    description: ShortText | None = None
+
+
+class TargetSetFile(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    targets: Annotated[dict[TargetName, TargetEntry], Field(min_length=1, max_length=8)]
+    endpoints: Annotated[tuple[Endpoint, ...], Field(max_length=16)] = ()
+
+    @field_validator("endpoints", mode="before")
+    @classmethod
+    def endpoints_from_yaml(cls, value: object) -> object:
+        return tuple(value) if isinstance(value, list) else value
+
+    @model_validator(mode="after")
+    def closed_references(self) -> "TargetSetFile":
+        names = set(self.targets)
+        for name, entry in self.targets.items():
+            if entry.jump is None:
+                continue
+            if entry.jump == name or entry.jump not in names:
+                raise ValueError("A jump route must name another bound target")
+            if self.targets[entry.jump].jump is not None:
+                raise ValueError("Jump routes are one hop; a jump target cannot jump itself")
+        if len({e.name for e in self.endpoints}) != len(self.endpoints):
+            raise ValueError("Endpoint names must be unique")
+        for endpoint in self.endpoints:
+            if {endpoint.from_target, endpoint.to_target} - names:
+                raise ValueError("Endpoints must connect bound targets")
+        return self
+
+
+@dataclass(frozen=True)
+class BoundTarget:
+    name: str
+    profile: TargetProfile
+    jump: TargetProfile | None = None
+
+
+@dataclass(frozen=True)
+class TargetSet:
+    targets: Mapping[str, BoundTarget]
+    endpoints: tuple[Endpoint, ...] = ()
+
+    @classmethod
+    def bind(
+        cls,
+        profiles: Mapping[str, TargetProfile],
+        jumps: Mapping[str, str] | None = None,
+        endpoints: tuple[Endpoint, ...] = (),
+    ) -> "TargetSet":
+        """Validate and freeze a set built in memory (tests) or from files (startup)."""
+        jumps = dict(jumps or {})
+        spec = TargetSetFile.model_validate(
+            {
+                "targets": {n: TargetEntry(profile=n, jump=jumps.get(n)) for n in profiles},
+                "endpoints": endpoints,
+            }
+        )
+        ids = [p.target_id for p in profiles.values()]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Each bound profile needs its own target_id")
+        for name, entry in spec.targets.items():
+            if entry.jump and profiles[entry.jump].os != "qnx":
+                raise ValueError("Only a QNX target can serve as a jump route")
+        bound = {
+            name: BoundTarget(name, profiles[name], profiles[entry.jump] if entry.jump else None)
+            for name, entry in spec.targets.items()
+        }
+        return cls(MappingProxyType(bound), spec.endpoints)
+
+
+def load_target_set(path: Path) -> TargetSet:
+    path = path.expanduser().resolve()
+    spec = TargetSetFile.model_validate(read_yaml(path))
+    profiles = {
+        name: load_profile(
+            Path(entry.profile).expanduser()
+            if Path(entry.profile).expanduser().is_absolute()
+            else path.parent / entry.profile
+        )
+        for name, entry in spec.targets.items()
+    }
+    return TargetSet.bind(
+        profiles,
+        {n: e.jump for n, e in spec.targets.items() if e.jump},
+        spec.endpoints,
     )

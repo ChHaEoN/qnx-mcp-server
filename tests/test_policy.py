@@ -48,7 +48,7 @@ def test_config_rejects_ambiguous_or_broad_policy(tmp_path: Path):
 
 def test_sample_profiles_load_for_both_architectures():
     targets = Path(__file__).resolve().parents[1] / "targets"
-    profiles = {p.name: load_profile(p) for p in sorted(targets.glob("*.yaml"))}
+    profiles = {p.name: load_profile(p) for p in sorted(targets.glob("qemu*.yaml"))}
     assert {name: p.arch for name, p in profiles.items()} == {
         "qemu-aarch64.yaml": "aarch64",
         "qemu.yaml": "x86_64",

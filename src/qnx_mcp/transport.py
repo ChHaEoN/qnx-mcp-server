@@ -172,29 +172,43 @@ class AsyncSession:
             yield SFTPFiles(sftp)
 
 
+def connect_options(profile: TargetProfile) -> dict[str, object]:
+    if not Path(profile.key_path).is_file() or not Path(profile.known_hosts).is_file():
+        raise ToolFailure(
+            "configuration_error", "Configure an existing SSH key and trusted known_hosts file"
+        )
+    return {
+        "port": profile.port,
+        "username": profile.user,
+        "client_keys": [profile.key_path],
+        "known_hosts": profile.known_hosts,
+        "config": None,
+        "agent_path": None,
+        "agent_forwarding": False,
+        "preferred_auth": ["publickey"],
+        "password_auth": False,
+        "kbdint_auth": False,
+        "login_timeout": 8,
+    }
+
+
 class SSHBackend:
-    def __init__(self, profile: TargetProfile):
+    """One SSH connection per call; a bound jump profile adds one fixed, verified hop."""
+
+    def __init__(self, profile: TargetProfile, jump: TargetProfile | None = None):
         self.profile = profile
+        self.jump = jump
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[Session]:
         p = self.profile
-        if not Path(p.key_path).is_file() or not Path(p.known_hosts).is_file():
-            raise ToolFailure(
-                "configuration_error", "Configure an existing SSH key and trusted known_hosts file"
-            )
-        async with asyncssh.connect(
-            p.host,
-            port=p.port,
-            username=p.user,
-            client_keys=[p.key_path],
-            known_hosts=p.known_hosts,
-            config=None,
-            agent_path=None,
-            agent_forwarding=False,
-            preferred_auth=["publickey"],
-            password_auth=False,
-            kbdint_auth=False,
-            login_timeout=8,
-        ) as connection:
-            yield AsyncSession(connection, p)
+        options = connect_options(p)
+        if self.jump is None:
+            async with asyncssh.connect(p.host, **options) as connection:
+                yield AsyncSession(connection, p)
+            return
+        # The jump host's key is verified like any target's; the tunnel only relays this
+        # one connection to the configured guest address and port.
+        async with asyncssh.connect(self.jump.host, **connect_options(self.jump)) as hop:
+            async with asyncssh.connect(p.host, tunnel=hop, **options) as connection:
+                yield AsyncSession(connection, p)

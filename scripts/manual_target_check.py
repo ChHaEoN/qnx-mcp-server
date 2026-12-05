@@ -14,8 +14,11 @@ async def verify(args: argparse.Namespace) -> None:
         args=[
             "-m",
             "qnx_mcp.server",
-            "--profile",
-            str(args.profile.resolve()),
+            *(
+                ("--target-set", str(args.target_set.resolve()))
+                if args.target_set
+                else ("--profile", str(args.profile.resolve()))
+            ),
             "--audit-log",
             str(args.audit_log.resolve()),
         ],
@@ -31,6 +34,8 @@ async def verify(args: argparse.Namespace) -> None:
             raise RuntimeError("Unexpected tool list")
 
         async def call(name: str, arguments: dict) -> dict:
+            if args.target:
+                arguments = {**arguments, "target": args.target}
             result = await client.call_tool(name, arguments)
             if result.is_error:
                 code = (result.structured_content or {}).get("code", "tool_error")
@@ -78,7 +83,10 @@ async def verify(args: argparse.Namespace) -> None:
         data = await call("read_file", {"path": args.file, "max_bytes": 4096})
         if args.contains and args.contains not in data["content"]:
             raise RuntimeError("Staged test marker was not present")
-        denied = await client.call_tool("read_file", {"path": "/proc/boot/procnto"})
+        denied_args = {"path": "/proc/boot/procnto"}
+        if args.target:
+            denied_args["target"] = args.target
+        denied = await client.call_tool("read_file", denied_args)
         if not denied.is_error or (denied.structured_content or {}).get("code") != "path_denied":
             raise RuntimeError("Expected the out-of-root read to be denied")
         print("PASS path denial")
@@ -86,7 +94,10 @@ async def verify(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", required=True, type=Path)
+    bound = parser.add_mutually_exclusive_group(required=True)
+    bound.add_argument("--profile", type=Path)
+    bound.add_argument("--target-set", type=Path, help="Named target set; needs --target")
+    parser.add_argument("--target", help="Bound target name to check, with --target-set")
     parser.add_argument("--audit-log", required=True, type=Path)
     parser.add_argument("--file", required=True, help="Approved text file on QNX")
     parser.add_argument("--contains", help="Optional original marker expected in that file")
@@ -96,7 +107,10 @@ def main() -> None:
     parser.add_argument(
         "--expect-end-in", help="Executable substring expected for the top-ranked wait end"
     )
-    asyncio.run(verify(parser.parse_args()))
+    args = parser.parse_args()
+    if bool(args.target_set) != bool(args.target):
+        parser.error("--target-set and --target go together")
+    asyncio.run(verify(args))
 
 
 if __name__ == "__main__":

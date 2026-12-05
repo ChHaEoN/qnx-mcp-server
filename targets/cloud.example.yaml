@@ -1,0 +1,22 @@
+# Named target set for a hypervisor host with guests. Copy it and its profiles to a
+# private *.local.yaml set outside Git, then replace every placeholder with values you
+# verified yourself. Start the server with --target-set ABS_PATH; every tool call then
+# names one of these targets and nothing else is reachable.
+targets:
+  hv-host:
+    profile: cloud/hv-host.example.yaml
+  qnx-guest:
+    profile: cloud/qnx-guest.example.yaml
+    # One fixed hop: the guest's private address is reached only through the host.
+    jump: hv-host
+  linux-guest:
+    profile: cloud/linux-guest.example.yaml
+    jump: hv-host
+# Owner-verified links between partitions. They are configuration the assistant may cite,
+# never an observation and never a route for tool calls.
+endpoints:
+  - name: cockpit-link
+    from_target: qnx-guest
+    to_target: linux-guest
+    transport: guest-to-guest virtio-net, original request protocol
+    description: placeholder; record the verified addresses and port privately
