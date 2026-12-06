@@ -11,7 +11,9 @@ refusal are covered by synthetic tests with fake backends
 (`tests/test_targets.py`). A set of a QNX Hypervisor 8.0.5 host, a QNX guest
 reached through the host and a Linux guest was also checked once on an AWS
 Graviton bare-metal instance: the four tools passed on the host and on the guest
-through the jump route. The Linux refusal was not exercised there.
+through the jump route. In a second run there, the four tools refused the Linux
+guest with `unsupported_on_target` and the audit log showed no connection for
+that run, while the QNX guest in the same set still answered.
 
 ## File layout
 
@@ -51,4 +53,5 @@ connection is made.
 ```
 
 `scripts/manual_target_check.py` takes `--target-set` with `--target NAME` to
-check one bound target at a time.
+check one bound target at a time. Add `--expect-refused` for an `os: linux`
+target: it expects all four tools to be refused and no connection to be opened.
