@@ -103,5 +103,14 @@ guest under QEMU. The fault, `--fixed` and healthy runs gave `DEMO_HANG`,
 `DEMO_DEGRADED` and `DEMO_OK`, the responder logged the withheld request, and
 the four tools passed on the QNX side during the fault. `list_processes`
 reports the bridge's wait as `not_visible`, because `io-sock` belongs to
-another user. Not yet run under a hypervisor, and the late-response path has
-not been exercised.
+another user.
+
+Also run under QNX Hypervisor 8.0.5 on an AWS Graviton bare-metal instance,
+with two guests on the host's bridge: the QNX side in a QNX 8.0 guest, the
+responder in an aarch64 Linux guest. The server reached the QNX guest through
+the host on a fixed SSH jump route, using a named target set
+([docs/target-sets.md](../../docs/target-sets.md)). The fault, `--fixed` and
+healthy runs gave `DEMO_HANG`, `DEMO_DEGRADED` and `DEMO_OK`; during the fault
+the four tools passed on the guest, `pidin` showed the states in the table
+above, and the Linux responder logged the withheld request. The late-response
+path has not been exercised.

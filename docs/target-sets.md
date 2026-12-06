@@ -8,8 +8,10 @@ profile path, and nothing outside the set is reachable.
 
 Status: the set loader, the per-call routing, the jump route and the Linux
 refusal are covered by synthetic tests with fake backends
-(`tests/test_targets.py`). They have not yet been checked against a real
-hypervisor host or guest.
+(`tests/test_targets.py`). A set of a QNX Hypervisor 8.0.5 host, a QNX guest
+reached through the host and a Linux guest was also checked once on an AWS
+Graviton bare-metal instance: the four tools passed on the host and on the guest
+through the jump route. The Linux refusal was not exercised there.
 
 ## File layout
 

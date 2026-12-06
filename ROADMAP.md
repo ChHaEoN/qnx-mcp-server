@@ -18,15 +18,17 @@
   because fusion holds a lock across an unbounded `MsgSend`.
 - Second validated target: aarch64 QEMU virt.
 
-## Planned next: two-guest scenario
+## Two-guest scenario (checked once on a hypervisor)
 
-- QNX Hypervisor 8.0.5 on an AArch64 host, with QNX and Linux guests.
-- The cockpit sample spans both guests: a QNX service waits on a request the
-  Linux guest never answers, while a heartbeat stays alive.
+- QNX Hypervisor 8.0.5 on an AArch64 host, with QNX and Linux guests: run once on
+  an AWS Graviton bare-metal instance.
+- The cross-partition sample spans both guests: a QNX service waits on a request
+  the Linux guest never answers, while a heartbeat stays alive
+  ([partition_hang](examples/partition_hang/README.md)).
 - Named target sets bound at startup, so the four tools can read the hypervisor
-  host and the QNX guest. The set loader and routing exist and pass synthetic
-  tests ([target sets](docs/target-sets.md)); they are not yet checked on a
-  real host. Optional Linux process and log reads are not built.
+  host and the QNX guest ([target sets](docs/target-sets.md)); checked on that
+  host and guest through a fixed SSH jump route. Optional Linux process and log
+  reads are not built.
 - Diagnosis stays read-only; the developer applies and reruns the fix manually.
 
 ## Out of scope
