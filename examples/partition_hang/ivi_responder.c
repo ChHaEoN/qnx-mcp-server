@@ -1,6 +1,8 @@
 /* Original infotainment responder, portable POSIX C (QNX or Linux). It answers
  * speed-limit requests; in fault mode it logs requests after the first two but
- * never answers them, while its heartbeat keeps logging. */
+ * never answers them, while its heartbeat keeps logging. In late mode it answers
+ * requests after the first two only after LATE_SECONDS, past the caller's
+ * deadline, to exercise the bridge's late-response path. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -15,6 +17,9 @@
 #ifndef WATCHDOG_SECONDS
 #define WATCHDOG_SECONDS 30
 #endif
+
+/* Longer than the 2 s deadline cluster_svc sets with --fixed. */
+#define LATE_SECONDS 3
 
 static void fail(const char *operation)
 {
@@ -43,8 +48,9 @@ static void *heartbeat(void *unused)
 int main(int argc, char **argv)
 {
     int healthy = argc == 4 && strcmp(argv[3], "--healthy") == 0;
-    if (argc != 3 && !healthy) {
-        fprintf(stderr, "usage: ivi_responder BIND_IPV4 PORT [--healthy]\n");
+    int late = argc == 4 && strcmp(argv[3], "--late") == 0;
+    if (argc != 3 && !healthy && !late) {
+        fprintf(stderr, "usage: ivi_responder BIND_IPV4 PORT [--healthy | --late]\n");
         return EXIT_FAILURE;
     }
     alarm(WATCHDOG_SECONDS + 10);
@@ -72,7 +78,11 @@ int main(int argc, char **argv)
     for (unsigned answered = 0; fgets(line, sizeof(line), in) != NULL;) {
         unsigned id;
         if (sscanf(line, "REQ %u", &id) != 1) continue;
-        if (!healthy && answered >= 2) {
+        if (late && answered >= 2) {
+            say("request %u received; answering late", id);
+            struct timespec t = {LATE_SECONDS, 0};
+            nanosleep(&t, NULL);
+        } else if (!healthy && answered >= 2) {
             say("request %u received; response withheld (fault mode)", id);
             continue;
         }

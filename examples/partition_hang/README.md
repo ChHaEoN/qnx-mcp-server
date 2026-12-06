@@ -48,10 +48,11 @@ responder's side.
 | `./partition_launch ADDR PORT` | fault mode | Two answers, then the service hangs; `DEMO_HANG` after its watchdog. |
 | `./partition_launch ADDR PORT --fixed` | fault mode | Two answers, then timeouts and a stale limit; `DEMO_DEGRADED`. |
 | `./partition_launch ADDR PORT` | `--healthy` | Six answers; `DEMO_OK`. |
+| `./partition_launch ADDR PORT --fixed` | `--late` | Two answers, then each answer arrives 3 s late; the service times out and shows a stale limit, and the bridge logs each late response as discarded; `DEMO_DEGRADED`. |
 
 Start the responder first, in the other partition (or, for a local check, on the
-same guest): `./ivi_responder BIND_ADDR PORT [--healthy]`. It accepts one
-connection per run and ends by its own watchdog.
+same guest): `./ivi_responder BIND_ADDR PORT [--healthy | --late]`. It accepts
+one connection per run and ends by its own watchdog.
 
 ## Build and stage
 
@@ -95,7 +96,10 @@ server only reads.
 ## Status
 
 Checked on the local x86_64 QEMU guest with the responder on the same guest:
-the three rows of the table above, and the `pidin` states shown.
+the four rows of the table above, and the `pidin` states shown. In the `--late`
+run, the bridge logged `late response for request N discarded; caller already
+gone` for requests 703 to 705; request 706 was still pending when the service
+finished.
 
 Also checked across two local virtual machines: the QNX side on the x86_64
 QEMU guest, and the responder built with `gcc -static` in an aarch64 Linux
@@ -113,4 +117,4 @@ the host on a fixed SSH jump route, using a named target set
 healthy runs gave `DEMO_HANG`, `DEMO_DEGRADED` and `DEMO_OK`; during the fault
 the four tools passed on the guest, `pidin` showed the states in the table
 above, and the Linux responder logged the withheld request. The late-response
-path has not been exercised.
+path was exercised only on the local QEMU guest, not under the hypervisor.
