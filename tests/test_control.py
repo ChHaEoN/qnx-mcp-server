@@ -94,7 +94,8 @@ async def test_set_thread_priority_reads_the_change_back(setup):
 
     def apply(command, pid, c):
         backend.pid_results[Command.PROCESS_THREADS] = threads_with(2, "8r")
-        return CommandResult("")
+        # QNX slay exits with the number of processes it acted on.
+        return CommandResult("", exit_code=1)
 
     backend.on_control = apply
     async with Client(create_server(profile, audit, backend)) as client:
@@ -123,7 +124,21 @@ async def test_set_thread_priority_reports_a_change_that_did_not_apply(setup):
     assert not out["applied"] and out["exit_code"] == 0
     assert out["command"] == "LC_ALL=C /system/bin/slay -f -m pid -P 30 701"
     assert result.structured_content["status"] == "partial"
-    assert any("slay exits 0" in w for w in result.structured_content["warnings"])
+    assert any(
+        "slay exits 0 when it matches no" in w for w in result.structured_content["warnings"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stderr", "code"),
+    [(2, "", "target_error"), (1, "slay: Operation not permitted", "permission_denied")],
+)
+async def test_slay_exit_codes_other_than_its_match_count_fail(setup, exit_code, stderr, code):
+    backend, profile, audit = setup
+    backend.on_control = lambda command, pid, c: CommandResult("", stderr, exit_code)
+    async with Client(create_server(profile, audit, backend)) as client:
+        result = await client.call_tool("set_thread_runmask", {"pid": 701, "runmask": 1})
+    assert error_code(result) == code
 
 
 async def test_the_allowlist_is_checked_right_before_every_action(setup):

@@ -139,6 +139,9 @@ class TargetProfile(BaseModel):
     allow_snapshots: bool = False
     snapshot_dir: str | None = None
     control: ControlConfig = Field(default_factory=ControlConfig)
+    # Lab targets only: allow `user: root` for the control tier, which QNX 8 refuses to a
+    # non-root account. Needs control.enabled; every tool then runs as root on this target.
+    lab_root: bool = False
 
     @field_validator("dump_dir", "snapshot_dir")
     @classmethod
@@ -157,12 +160,20 @@ class TargetProfile(BaseModel):
                 raise ValueError("allow_snapshots needs symbols.gdb on the host")
         return self
 
-    @field_validator("user")
-    @classmethod
-    def non_root_login(cls, value: str) -> str:
-        if value.lower() == "root":
-            raise ValueError("Use a dedicated non-root SSH account")
-        return value
+    @model_validator(mode="after")
+    def root_only_for_lab_control(self) -> "TargetProfile":
+        is_root = self.user.lower() == "root"
+        if self.lab_root:
+            if not is_root:
+                raise ValueError("lab_root is for a root login; remove it for other accounts")
+            if not self.control.enabled:
+                raise ValueError("lab_root needs control.enabled")
+        elif is_root:
+            raise ValueError(
+                "Use a dedicated non-root SSH account (lab_root: true allows root on a lab "
+                "target with the control tier enabled)"
+            )
+        return self
 
     @field_validator("read_roots", mode="before")
     @classmethod

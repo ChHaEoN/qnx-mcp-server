@@ -103,6 +103,14 @@ def refused(result: CommandResult, what: str) -> None:
     raise ToolFailure("target_error", f"Target {what} did not complete successfully")
 
 
+def slay_refused(result: CommandResult) -> None:
+    """QNX slay exits with the number of processes it acted on: 0 when it matched none, 1 for
+    the one PID `-m pid` can match (seen as root on the lab guest). The read-back decides."""
+    if result.exit_code == 1 and not result.stderr.strip():
+        return
+    refused(result, "slay")
+
+
 def changes(before: list[Thread], after: list[Thread]) -> list[ThreadChange]:
     old = {t.tid: t for t in before}
     return [
@@ -124,7 +132,7 @@ async def set_thread_priority(
     executable, before = await allowed_process(profile, session, args.pid, record, args.tid)
     control = Control(tid=args.tid, priority=args.priority, policy=args.policy)
     result = await act(session, Command.SET_PRIORITY, args.pid, control, record)
-    refused(result, "slay")
+    slay_refused(result)
     _, after, raw_after = await read_threads(session, args.pid, record)
     letter = {"fifo": "f", "rr": "r", "other": "o"}.get(args.policy or "")
 
@@ -141,8 +149,8 @@ async def set_thread_priority(
         warnings.append("The process was not visible after the change; nothing was read back")
     elif not applied:
         warnings.append(
-            "The read-back priority does not show the change. slay exits 0 even when it finds "
-            "no process; on the validated guest it finds none for a non-root account."
+            "The read-back priority does not show the change. slay exits 0 when it matches no "
+            "process; on the validated guest it matches none for a non-root account."
         )
     warnings.append(
         "pidin shows the current priority, which priority inheritance can raise for a while"
@@ -194,7 +202,7 @@ async def set_thread_runmask(
     executable, _ = await allowed_process(profile, session, args.pid, record, args.tid)
     control = Control(tid=args.tid, runmask=args.runmask)
     result = await act(session, Command.SET_RUNMASK, args.pid, control, record)
-    refused(result, "slay")
+    slay_refused(result)
     raw = await query(session, Command.PROCESS_RUNMASK, record, pid=args.pid)
     masks = parse_runmasks(raw.stdout, args.pid)
     wanted = f"0x{args.runmask:x}"
@@ -207,7 +215,7 @@ async def set_thread_runmask(
     if not readable:
         warnings.append(
             "pidin printed no run mask for this account, so the change could not be read back; "
-            "slay exits 0 even when it finds no process"
+            "slay exits 0 when it matches no process"
         )
     elif not applied:
         warnings.append("The read-back run mask does not show the change")

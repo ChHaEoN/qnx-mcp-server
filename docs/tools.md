@@ -117,6 +117,14 @@ utilities:
   slay: /system/bin/slay
 ```
 
+A profile refuses `user: root` unless it also sets `lab_root: true`, and
+`lab_root` is refused unless `control.enabled` is true and the user is root.
+It exists for lab targets, where QNX 8 lets only a privileged account change
+another process. With it every tool on that target runs as root, so results
+show more than the non-root account sees, and the control tools are no longer
+held back by the target's own permissions: only `control.processes` and
+`control.actions` limit them. Do not set it on a target that matters.
+
 ### What the lab guest allowed the non-root account
 
 Checked as `qnxuser` on the x86_64 QEMU guest, on processes the check started:
@@ -130,8 +138,12 @@ Checked as `qnxuser` on the x86_64 QEMU guest, on processes the check started:
   `/proc/PID/as` files are mode `0000`, also for the account's own processes,
   which is the likely cause. `set_thread_priority` therefore reports
   `applied: false` there, and priority above the account's limit could not be
-  tested. A root account, or an account granted the needed abilities, was not
-  tried.
+  tested. An account granted only the needed abilities was not tried.
+- With `lab_root`, on the same guest: `slay -f -m pid -T TID -P PRIO` changed
+  the thread's priority and `pidin` read it back; slay exits 1 there, the
+  number of processes it acted on, which the tools accept. `slay -R` exits 1
+  too, but `pidin` prints no run-mask column even for root, so
+  `set_thread_runmask` still reports `applied: null`.
 - `pidin` prints an empty run-mask column (`%i`) for this account, so
   `set_thread_runmask` reports `applied: null` there.
 - `tracelogger` is refused (`tracelog_start: Operation not permitted`), so no

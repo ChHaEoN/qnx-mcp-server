@@ -66,7 +66,10 @@ command flags. Filter arguments are applied on the host.
   of fixed lists. `run_action` runs a command the owner wrote in the profile,
   exactly as written; the client only names it, so the owner is responsible for
   what each action does. Annotations say `readOnlyHint: false`, and
-  `destructiveHint: true` for `signal_process` and `run_action`.
+  `destructiveHint: true` for `signal_process` and `run_action`. A root login is
+  refused unless the profile sets `lab_root: true` with the control tier
+  enabled; that is for lab targets only, and every tool on such a target runs
+  with root's view and rights.
 - **Control side effects:** a lower priority or a narrow run mask can starve
   the process; SIGSTOP holds it, and the threads that wait on it, until
   SIGCONT; TERM, KILL, INT and HUP can end it; an action can do anything its
