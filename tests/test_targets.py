@@ -101,16 +101,16 @@ async def test_calls_route_to_their_own_backend_and_namespace(bound):
     assert all("target" not in e.get("arguments", {}) for e in events)
 
 
-async def test_linux_target_refuses_qnx_tools_before_connecting(bound):
+async def test_linux_target_refuses_qnx_only_tools_before_connecting(bound):
     targets, backends, audit = bound
     linux = FakeBackend()
     backends["linux-guest"] = linux
     async with Client(create_server(targets, audit, backends)) as client:
         for tool, args in (
-            ("system_info", {}),
-            ("list_processes", {}),
-            ("read_system_log", {}),
-            ("read_file", {"path": "/data/demo/probe.txt"}),
+            ("cpu_usage", {}),
+            ("memory_usage", {}),
+            ("list_mounts", {}),
+            ("thread_locations", {"pid": 1}),
         ):
             result = await client.call_tool(tool, {"target": "linux-guest", **args})
             assert error_code(result) == "unsupported_on_target"
