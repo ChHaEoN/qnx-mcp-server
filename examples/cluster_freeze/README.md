@@ -11,7 +11,7 @@ cluster_display ── GET_PANEL / GET_TELLTALES ──> vehicle_fusion ── G
   tid 1  main: JOIN on the panel thread          tid 1  request worker            tid 1  request loop
   tid 2  panel thread, refresh every 500 ms      tid 2  radar sync                tid 2  front end
   tid 3  telltale thread, poll every 500 ms      tid 3  heartbeat
-diag_svc: two idle RECEIVE threads, unrelated    cockpit_launch: starts, waits and stops the rest
+diag_svc: two RECEIVE threads, one DTC thread   cockpit_launch: starts, waits and stops the rest
 ```
 
 **The bug.** The radar-sync thread takes `state_lock`, then calls `radar_svc`
@@ -33,14 +33,31 @@ On the tested QEMU guest the faulty run showed these states:
 | `radar_svc` 1 | `RECEIVE` `2` | Waits on its private frame channel, not the request channel. |
 | `radar_svc` 2 | `CONDVAR` | The front end waits for re-initialisation. |
 | `diag_svc` 1, 2 | `RECEIVE` `1` | Idle server, unrelated to the freeze. |
+| `diag_svc` 3 | `NANOSLEEP` | Stores a trouble code every 500 ms; unrelated. |
 
-The launcher, `cockpit_launch`, has three modes:
+The launcher, `cockpit_launch`, has nine modes:
 
 | Command | Radar | Fusion | Result |
 | --- | --- | --- | --- |
 | `./cockpit_launch` | Front end lost after frame 10 | Holds the lock, no deadline | Panel freezes; `DEMO_HANG` after the display watchdog. |
 | `./cockpit_launch --healthy` | Keeps running | Holds the lock, no deadline | 12 frames with live radar data; `DEMO_OK`. |
 | `./cockpit_launch --fixed` | Front end lost after frame 10 | Releases the lock and waits at most 2 s | 12 frames, ADAS shown unavailable; `DEMO_OK`. |
+| `./cockpit_launch --crash` | Keeps running | As `--healthy` | `diag_svc` crashes on its sixth trouble code; `DIAG LOST` telltale; `DEMO_FAULT`. |
+| `./cockpit_launch --crash-fixed` | Keeps running | As `--healthy` | The bad code is dropped with a warning; `DEMO_OK`. |
+| `./cockpit_launch --starve` | Keeps running | As `--healthy` | A self-test in `diag_svc` stalls the panel; `FRAME LATE` telltale; `DEMO_FAULT`. |
+| `./cockpit_launch --starve-fixed` | Keeps running | As `--healthy` | The self-test runs on CPU 0 below the cluster's priority; `DEMO_OK`. |
+| `./cockpit_launch --units` | Keeps running | Converts to the unit in `cockpit.conf` | Speed shown in mph under a km/h label; `DEMO_FAULT`. |
+| `./cockpit_launch --units-fixed` | Keeps running | Refuses a unit other than km/h | Speed in km/h; `DEMO_OK`. |
+
+A fault run ends with `DEMO_FAULT` and its symptom. The launcher reads the last
+speed the display showed and compares it with the simulated vehicle's 60 km/h.
+
+A telltale appears in the panel's bottom border, for example
+`+------------------ DIAG LOST -------------------------+`. The crash and
+units modes render as many frames as the watchdog has seconds, so the cockpit
+runs for half the watchdog and can be inspected while it runs. The other modes render 12
+frames. The display's threads run only on CPU 1 (`CLUSTER_RUNMASK`) when the
+guest has two or more CPUs.
 
 ## Build and stage
 
@@ -70,7 +87,7 @@ ssh -F "$work/ssh.conf" qnx-mcp-demo 'mkdir -p /data/home/qnxuser/qnx-mcp-demo/c
 ```
 
 Use the [lab SSH configuration](../../docs/qemu.md) and SFTP to upload the five
-binaries, the five C files and `cockpit.h` to
+binaries, the five C files, `cockpit.h` and `cockpit.conf` to
 `/data/home/qnxuser/qnx-mcp-demo/cluster`. Make the binaries executable. Run the
 launcher from that directory, because it starts `./radar_svc` and the other
 programs by relative path.
@@ -143,3 +160,59 @@ have exited. The timeout does not cancel the radar's pending request.
 `radar_svc` logs an error if a late reply finds the requester gone; this sample
 never exercises that path. `--healthy` shows that the bug stays hidden while the
 radar answers.
+
+## Three more faults
+
+Each fault logs to its own slog2 buffer set. Start the run, then ask the
+assistant to diagnose it with the QNX MCP tools while the cockpit still runs.
+
+**`--crash`: unchecked index.** `record_dtc` in `diag_svc.c` uses the frame's
+`dtc` field as an index into `dtc_catalogue` without checking it against
+`DTC_COUNT`. In this mode the simulated gateway forwards one code it cannot map
+as its raw SAE value, `0xc14100`, and `diag_svc` ends with `SIGSEGV`. The
+cluster keeps rendering and shows `DIAG LOST`. The run ends with
+`DEMO_FAULT diag_svc crashed with signal 11`. `--crash-fixed` sends the same
+frames through `record_dtc_checked`, which logs `not in the catalogue; dropped`
+at warning severity.
+
+- `read_system_log` on `qnx_mcp_cluster_diag` ends with
+  `diag frame 6 from ecu 0x12: dtc 0xc14100` and no `stored as` line.
+- `severity_max` 3 returns the launcher's error on `qnx_mcp_cluster_launch`,
+  `diag_svc (pid N) ended by signal 11 (segmentation violation)`, and the
+  display's `diag_svc request N failed (errno 3); DIAG telltale on`.
+- `list_processes` with name `diag_svc` no longer lists the run's PID.
+- `read_file` on `diag_svc.c` shows the unchecked index.
+
+The lab guest runs no `dumper`, and `procnto` logged nothing for the crash.
+On the lab, `slogger2` dropped the buffer of an ended `diag_svc` once later
+processes registered theirs, so read it while the run is still going.
+
+**`--starve`: priority on a shared core.** After 2.5 s, the flash self-test in
+`diag_svc` sets its run mask to CPU 1 and its priority to 20, then busy-loops
+for a third of the watchdog. The display's threads run on CPU 1 at the default
+priority 10, so the panel stops until the self-test ends. The first frame after
+it carries `FRAME LATE`. Priority 20 needs no privileges: on the lab guest
+`qnxuser` may set priorities up to 63. `--starve-fixed` runs the self-test on
+CPU 0 (`SELFTEST_FIXED_RUNMASK`) at priority 8, so the panel keeps its refresh.
+
+- `list_processes` with name `cluster_display` shows threads 2 and 3 `READY` at
+  priority 10, not blocked on any peer. With name `diag_svc` it shows a thread
+  `RUNNING` at priority 20.
+- `read_system_log` on `qnx_mcp_cluster_selftest` gives
+  `flash self-test started: priority 20, run mask 0x2`. Afterwards the display
+  logs `panel frame N late` at warning severity.
+- `read_file` on `diag_svc.c` and `cockpit.h` shows `SELFTEST_RUNMASK` and
+  `CLUSTER_RUNMASK` naming the same CPU.
+
+**`--units`: configuration.** In this mode the launcher hands `cockpit.conf` to
+`vehicle_fusion`. It says `speed_unit=mph`, so `panel_speed` converts the speed
+to mph, but it still travels in `speed_kph` and the display labels it km/h.
+Without the file, or with `speed_unit=kmh`, the speed stays in km/h.
+`--units-fixed` reads the same file but `keep_panel_in_kmh` refuses the unit,
+logs a warning and sends km/h.
+
+- `read_file` on `cockpit.conf` shows `speed_unit=mph`.
+- `read_system_log` on `qnx_mcp_cluster_config` gives
+  `cockpit.conf loaded: speed_unit=mph; panel speed sent in mph`.
+- `read_file` on `vehicle_fusion.c` and `cluster_display.c` shows the conversion
+  and the fixed `km/h` label.

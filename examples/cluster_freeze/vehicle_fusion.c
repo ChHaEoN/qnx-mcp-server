@@ -1,4 +1,6 @@
-/* Original vehicle-state fusion service. Default mode holds state_lock across a radar call. */
+/* Original vehicle-state fusion service. Default mode holds state_lock across a radar call.
+ * Arguments: ready fd, radar pid, radar chid, hold_lock|fixed, configuration file or "-",
+ * convert|kmh_only (how the configured speed unit is applied). */
 #include "cockpit.h"
 
 static pthread_mutex_t state_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -6,7 +8,46 @@ static int speed_kph = 48;          /* protected by state_lock */
 static int adas = ADAS_STARTING;    /* protected by state_lock */
 static int objects;                 /* protected by state_lock */
 static int radar_coid;
-static slog2_buffer_t heartbeat_log;
+static int speed_in_mph;
+static slog2_buffer_t heartbeat_log, config_log;
+
+/* Market-variant settings: "-" or a missing file keeps the defaults (speed_unit=kmh). */
+static void load_config(const char *path)
+{
+    config_log = register_log("qnx_mcp_cluster_config", "config");
+    char line[128], unit[16] = "kmh";
+    FILE *f = strcmp(path, "-") == 0 ? NULL : fopen(path, "r");
+    if (f == NULL) {
+        note_in(config_log, SLOG2_INFO, 80, "no configuration file; speed_unit=kmh");
+        return;
+    }
+    while (fgets(line, sizeof(line), f) != NULL) sscanf(line, " speed_unit = %15s", unit);
+    fclose(f);
+    if (strcmp(unit, "mph") == 0)
+        speed_in_mph = 1;
+    else if (strcmp(unit, "kmh") != 0)
+        note_in(config_log, SLOG2_WARNING, 82, "%s: unknown speed_unit %s; using kmh", path,
+                unit);
+    note_in(config_log, SLOG2_INFO, 81, "%s loaded: speed_unit=%s; panel speed sent in %s",
+            path, speed_in_mph ? "mph" : "kmh", speed_in_mph ? "mph" : "km/h");
+}
+
+/* Fixed path: GET_PANEL carries speed_kph and the cluster has only a km/h face, so any other
+ * configured unit is refused instead of converted. */
+static void keep_panel_in_kmh(const char *path)
+{
+    if (!speed_in_mph) return;
+    speed_in_mph = 0;
+    note_in(config_log, SLOG2_WARNING, 83,
+            "%s: speed_unit=mph refused, the cluster shows km/h only; panel speed sent in km/h",
+            path);
+}
+
+/* The speed for the panel, in the unit cockpit.conf names. */
+static int panel_speed(int kph)
+{
+    return speed_in_mph ? (kph * 1000 + 804) / 1609 : kph;
+}
 
 static int request_objects(uint32_t id, struct cockpit_msg *reply, const uint64_t *deadline_ns)
 {
@@ -80,7 +121,7 @@ static void *heartbeat(void *unused)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 || (strcmp(argv[4], "hold_lock") != 0 && strcmp(argv[4], "fixed") != 0))
+    if (argc != 7 || (strcmp(argv[4], "hold_lock") != 0 && strcmp(argv[4], "fixed") != 0))
         return EXIT_FAILURE;
     alarm(SERVICE_WATCHDOG_SECONDS);
     int radar_pid = number(argv[2]);
@@ -89,6 +130,8 @@ int main(int argc, char **argv)
     fixed = strcmp(argv[4], "fixed") == 0;
     log_init("qnx_mcp_cluster_fusion");
     heartbeat_log = register_log("qnx_mcp_cluster_heartbeat", "heartbeat");
+    load_config(argv[5]);
+    if (strcmp(argv[6], "kmh_only") == 0) keep_panel_in_kmh(argv[5]);
 
     radar_coid = ConnectAttach(0, radar_pid, radar_chid, _NTO_SIDE_CHANNEL, 0);
     if (radar_coid == -1) fail("connect to radar_svc");
@@ -110,8 +153,8 @@ int main(int argc, char **argv)
         const char *label = msg.type == GET_PANEL ? "panel" : "telltale";
         note(40, "%s request %u received; waiting for state_lock", label, msg.request_id);
         pthread_mutex_lock(&state_lock);
-        if (msg.type == GET_PANEL && speed_kph < 60) ++speed_kph;
-        msg.speed_kph = speed_kph;
+        if (msg.type == GET_PANEL && speed_kph < VEHICLE_TOP_KPH) ++speed_kph;
+        msg.speed_kph = panel_speed(speed_kph);
         msg.gear = 'D';
         msg.adas = adas;
         msg.objects = objects;

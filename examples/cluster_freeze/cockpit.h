@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/neutrino.h>
 #include <sys/slog2.h>
+#include <sys/syspage.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -25,9 +26,19 @@ _Static_assert(WATCHDOG_SECONDS > 0 && WATCHDOG_SECONDS <= 900,
 #define SERVICE_WATCHDOG_SECONDS (WATCHDOG_SECONDS + 3)
 #define LAUNCHER_WATCHDOG_SECONDS (WATCHDOG_SECONDS + 5)
 
-enum cockpit_type { GET_PANEL = 0x4301, GET_TELLTALES = 0x4302, GET_OBJECTS = 0x4303 };
+enum cockpit_type {
+    GET_PANEL = 0x4301, GET_TELLTALES = 0x4302, GET_OBJECTS = 0x4303, GET_DTC = 0x4304
+};
 enum adas_state { ADAS_READY = 0, ADAS_UNAVAILABLE = 1, ADAS_STARTING = 2 };
-enum { PULSE_RADAR_FRAME = _PULSE_CODE_MINAVAIL + 1, EXIT_DEGRADED = 10 };
+enum { PULSE_RADAR_FRAME = _PULSE_CODE_MINAVAIL + 1 };
+/* cluster_display's exit codes besides EXIT_SUCCESS, most severe last. */
+enum { EXIT_DEGRADED = 10, EXIT_LATE = 11, EXIT_DIAG_LOST = 12 };
+
+/* The simulated vehicle accelerates to this speed and holds it. */
+#define VEHICLE_TOP_KPH 60
+
+/* CPU 1 is the cluster's core: the display's threads run only there. */
+#define CLUSTER_RUNMASK 0x2u
 
 struct cockpit_msg {
     uint16_t type;
@@ -66,12 +77,14 @@ static inline void log_init(const char *buffer_set)
 }
 
 /* Phase markers carry request IDs so separate processes can be correlated.
- * Faults use SLOG2_WARNING so a severity filter finds them among the INFO markers. */
-#define note_at(severity, code, ...)                                        \
+ * Faults use SLOG2_WARNING (a lost process SLOG2_ERROR) so a severity filter finds them
+ * among the INFO markers. */
+#define note_in(buffer, severity, code, ...)                                \
     do {                                                                    \
-        if (slog2f(phase_log, (code), (severity), __VA_ARGS__) == -1)       \
+        if (slog2f((buffer), (code), (severity), __VA_ARGS__) == -1)        \
             fail("slog2f");                                                 \
     } while (0)
+#define note_at(severity, code, ...) note_in(phase_log, severity, code, __VA_ARGS__)
 #define note(code, ...) note_at(SLOG2_INFO, code, __VA_ARGS__)
 #define warn_note(code, ...) note_at(SLOG2_WARNING, code, __VA_ARGS__)
 
@@ -128,6 +141,14 @@ static inline void start_thread(void *(*body)(void *), void *arg, pthread_t *out
         fail("pthread_create");
     }
     if (out != NULL) *out = thread;
+}
+
+/* Restrict the calling thread to the CPUs in mask. Returns 0 on a single-CPU system. */
+static inline int set_runmask(unsigned mask)
+{
+    if (_syspage_ptr->num_cpu < 2) return 0;
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)mask) == -1) fail("ThreadCtl runmask");
+    return 1;
 }
 
 #endif
