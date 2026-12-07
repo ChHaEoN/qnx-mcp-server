@@ -1,7 +1,7 @@
 """Opt-in, read-only stdio smoke test. It assumes the developer staged a text file.
 
-With --expect-refused it checks instead that a bound non-QNX target refuses the four
-base tools with unsupported_on_target and that no connection is opened during the run."""
+With --expect-refused it checks instead that a bound Linux target refuses four QNX-only
+tools with unsupported_on_target and that no connection is opened during the run."""
 
 import argparse
 import asyncio
@@ -26,8 +26,8 @@ async def smoke(client: Client, args: argparse.Namespace) -> None:
         return result.structured_content["data"]
 
     system = await call("system_info", {})
-    if system["os"] != "QNX" or not system["capabilities"]["sftp"]:
-        raise RuntimeError("Expected QNX and working SFTP")
+    if system["os"] not in ("QNX", "Linux") or not system["capabilities"]["sftp"]:
+        raise RuntimeError("Expected QNX or Linux and working SFTP")
     process_args = {"limit": 200}
     if args.process_name:
         process_args["name"] = args.process_name
@@ -60,7 +60,7 @@ async def smoke(client: Client, args: argparse.Namespace) -> None:
     if args.buffer_set:
         log_args["buffer_set"] = args.buffer_set
     log = await call("read_system_log", log_args)
-    if not log["entries"]:
+    if not log["entries"] and system["os"] == "QNX":
         raise RuntimeError("Expected at least one readable slog2 record")
     data = await call("read_file", {"path": args.file, "max_bytes": 4096})
     if args.contains and args.contains not in data["content"]:
@@ -76,10 +76,10 @@ async def smoke(client: Client, args: argparse.Namespace) -> None:
 
 async def refused(client: Client, target: str) -> None:
     for name, arguments in (
-        ("system_info", {}),
-        ("list_processes", {"limit": 10}),
-        ("read_system_log", {"limit": 10}),
-        ("read_file", {"path": "/etc/hostname", "max_bytes": 64}),
+        ("cpu_usage", {}),
+        ("memory_usage", {}),
+        ("list_mounts", {}),
+        ("thread_locations", {"pid": 1}),
     ):
         result = await client.call_tool(name, {**arguments, "target": target})
         code = (result.structured_content or {}).get("code")
@@ -130,7 +130,7 @@ def main() -> None:
     bound.add_argument("--target-set", type=Path, help="Named target set; needs --target")
     parser.add_argument("--target", help="Bound target name to check, with --target-set")
     parser.add_argument("--audit-log", required=True, type=Path)
-    parser.add_argument("--file", help="Approved text file on QNX (required unless refusing)")
+    parser.add_argument("--file", help="Approved text file on the target (unless refusing)")
     parser.add_argument("--contains", help="Optional original marker expected in that file")
     parser.add_argument("--process-name", help="Optional executable substring")
     parser.add_argument("--buffer-set", help="Optional slog2 buffer-set name")
@@ -141,7 +141,7 @@ def main() -> None:
     parser.add_argument(
         "--expect-refused",
         action="store_true",
-        help="Expect the target to refuse all four tools without connecting",
+        help="Expect a Linux target to refuse four QNX-only tools without connecting",
     )
     args = parser.parse_args()
     if bool(args.target_set) != bool(args.target):
