@@ -43,7 +43,7 @@ host and in a guest are different processes, and a hypervisor host's view of a
 guest's `qvm` process says nothing about the guest's own threads.
 
 A profile with `os: linux` binds a Linux partition so the assistant knows it
-exists. The four QNX tools refuse it with `unsupported_on_target` before any
+exists. Every QNX tool refuses it with `unsupported_on_target` before any
 connection is made.
 
 ## Launch

@@ -1,4 +1,4 @@
-"""Explicit input and output schemas for the four read tools."""
+"""Explicit input and output schemas for the read tools."""
 
 from datetime import datetime
 from typing import Annotated, Literal
@@ -18,6 +18,13 @@ class ProcessArgs(Input):
     pid: int | None = Field(default=None, ge=1, le=2**31 - 1)
     name: str | None = Field(default=None, min_length=1, max_length=256)
     limit: int = Field(default=200, ge=1, le=1000, description="Maximum number of thread rows")
+    samples: int = Field(
+        default=1,
+        ge=1,
+        le=5,
+        description="Thread-table readings; more than one reports waits that held in every reading",
+    )
+    interval_ms: int = Field(default=500, ge=100, le=2000, description="Pause between readings")
 
 
 EpochMillis = Annotated[int, Field(ge=0, le=253_402_300_799_999)]
@@ -58,6 +65,69 @@ class FileArgs(Input):
     )
 
 
+Pid = Annotated[int, Field(ge=1, le=2**31 - 1)]
+# A process name as pidin prints its basename: no path, no spaces, no shell characters.
+ProcessName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$")]
+
+
+class CpuArgs(Input):
+    duration_s: int = Field(default=2, ge=1, le=5, description="Sampling window in seconds")
+    pid: Pid | None = None
+    limit: int = Field(default=20, ge=1, le=200, description="Top N processes and threads")
+
+
+class MemoryArgs(Input):
+    pid: Pid | None = None
+    sort: Literal["data", "code", "stack", "total"] = "data"
+    limit: int = Field(default=30, ge=1, le=500)
+
+
+class ProcessDetailArgs(Input):
+    pid: Pid
+
+
+class NetworkArgs(Input):
+    include_unix: bool = Field(default=False, description="Also count UNIX domain sockets")
+
+
+class CoreDumpArgs(Input):
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class MountArgs(Input):
+    include_dev: bool = Field(default=True, description="List the names registered under /dev")
+
+
+class ThreadLocationArgs(Input):
+    pid: Pid | None = None
+    name: ProcessName | None = Field(
+        default=None, description="Exact process basename; must match exactly one process"
+    )
+
+    @model_validator(mode="after")
+    def one_selector(self) -> "ThreadLocationArgs":
+        if (self.pid is None) == (self.name is None):
+            raise ValueError("Give exactly one of pid or name")
+        return self
+
+
+class SnapshotArgs(Input):
+    pid: Pid
+
+
+# A core file name as dumper writes it: `name.core` or `name-PID.core`, no directory part.
+CoreName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._+-]{0,122}\.core$")]
+
+
+class CoreAnalysisArgs(Input):
+    core: CoreName
+    location: Literal["dumps", "snapshots"] = "dumps"
+    executable: ProcessName | None = Field(
+        default=None,
+        description="Binary name in the symbols directories; default: from the core name",
+    )
+
+
 class Memory(BaseModel):
     free_bytes: int | None = None
     total_bytes: int | None = None
@@ -68,6 +138,10 @@ class Capabilities(BaseModel):
     pidin: bool | None
     slog2info: bool | None
     sftp: bool
+    # Configured utility paths seen as regular files over SFTP (None: not checked/unknown).
+    utilities: dict[str, bool | None] = Field(default_factory=dict)
+    snapshots_enabled: bool = False
+    symbolization: bool = False
 
 
 class SystemData(BaseModel):
@@ -153,12 +227,24 @@ class WaitAnalysis(BaseModel):
     truncated: bool = False
 
 
+class StableWait(BaseModel):
+    """A returned thread that showed the same blocked state and endpoint in every reading."""
+
+    pid: int
+    tid: int
+    state: str
+    blocked: str
+
+
 class ProcessData(BaseModel):
     processes: list[Process]
     returned_threads: int
     visibility: Literal["account_limited"] = "account_limited"
     permission_denied: int = 0
     wait_analysis: WaitAnalysis = Field(default_factory=WaitAnalysis)
+    samples: int = 1
+    stable_waits: list[StableWait] | None = None
+    changed_waits: int | None = None
 
 
 class LogEntry(BaseModel):
@@ -200,6 +286,213 @@ class FileData(BaseModel):
     eof: bool
     entries: list[DirectoryEntry] | None = None
     total_entries: int | None = None
+
+
+class ThreadCpu(BaseModel):
+    pid: int
+    tid: int
+    executable: str
+    state: str
+    priority: int | None
+    last_cpu: int | None
+    cpu_seconds: float
+    percent_of_one_cpu: float
+
+
+class ProcessCpu(BaseModel):
+    pid: int
+    executable: str
+    threads: int
+    cpu_seconds: float
+    percent_of_one_cpu: float
+    percent_of_system: float | None
+
+
+class CpuData(BaseModel):
+    visibility: Literal["account_limited"] = "account_limited"
+    window_s: float
+    cpu_count: int | None
+    resolution_s: float = 0.001
+    processes: list[ProcessCpu]
+    threads: list[ThreadCpu]
+    ready_without_cpu: list[ThreadRef] = Field(
+        default_factory=list,
+        description="Threads READY at the end of the window that got under 1% of a CPU in it",
+    )
+    threads_seen: int
+    started_or_exited: int = 0
+
+
+class ProcessMemory(BaseModel):
+    pid: int
+    executable: str
+    threads: int
+    code_bytes: int | None
+    data_bytes: int | None
+    stack_bytes: int | None
+    approximate: bool = True
+
+
+class MemoryData(BaseModel):
+    visibility: Literal["account_limited"] = "account_limited"
+    system: Memory
+    sort: str
+    processes: list[ProcessMemory]
+    processes_seen: int
+
+
+class FileDescriptor(BaseModel):
+    fd: int
+    side_channel: bool
+    server_pid: int | None
+    server: str
+    channel_id: int | None = None
+    raw: str
+
+
+class ProcessDetailData(BaseModel):
+    pid: int
+    executable: str
+    arguments: str | None
+    threads: list[Thread]
+    fds: list[FileDescriptor]
+    not_collected: list[str] = Field(default_factory=list)
+
+
+class InterfaceAddress(BaseModel):
+    family: Literal["inet", "inet6"]
+    address: str
+    netmask: str | None = None
+    prefixlen: int | None = None
+
+
+class Interface(BaseModel):
+    name: str
+    flags: list[str]
+    up: bool
+    mtu: int | None
+    mac: str | None = None
+    addresses: list[InterfaceAddress] = Field(default_factory=list)
+    status: str | None = None
+
+
+class Route(BaseModel):
+    family: Literal["inet", "inet6"]
+    destination: str
+    gateway: str
+    flags: str
+    interface: str | None
+
+
+class Socket(BaseModel):
+    proto: str
+    recv_q: int
+    send_q: int
+    local: str
+    foreign: str
+    state: str | None
+
+
+class NetworkData(BaseModel):
+    interfaces: list[Interface]
+    routes: list[Route]
+    sockets: list[Socket]
+    listening: int
+    unix_sockets: int | None = None
+
+
+class CoreFile(BaseModel):
+    name: str
+    type: Literal["file", "directory", "symlink", "other"]
+    size: int | None
+    mtime_epoch_s: int | None
+
+
+class CoreDumpData(BaseModel):
+    directory: str
+    readable: bool
+    files: list[CoreFile]
+    total_entries: int | None
+
+
+class Mount(BaseModel):
+    device: str
+    mount_point: str
+    type: str | None
+
+
+class FilesystemUsage(BaseModel):
+    filesystem: str
+    blocks_512: int
+    used_512: int
+    available_512: int
+    capacity_percent: int | None
+    mounted_on: str | None
+
+
+class MountData(BaseModel):
+    mounts: list[Mount]
+    filesystems: list[FilesystemUsage]
+    dev_entries: list[DirectoryEntry] | None = None
+
+
+class ThreadLocation(BaseModel):
+    tid: int
+    state: str | None = None
+    priority: int | None = None
+    ip: str
+    sp: str | None
+    module: str | None = None
+    module_base: str | None = None
+    module_offset: str | None = None
+    function: str | None = None
+    source: str | None = None
+    line: int | None = None
+
+
+class LocationData(BaseModel):
+    pid: int
+    executable: str
+    threads: list[ThreadLocation]
+    symbolized: bool
+    note: str = (
+        "ip is where each thread stood when pidin read it; a thread blocked in a kernel call "
+        "stands in libc. snapshot_backtrace, when enabled, gives the full call chain."
+    )
+
+
+class Frame(BaseModel):
+    index: int
+    address: str | None
+    function: str | None
+    source: str | None = None
+    line: int | None = None
+    module: str | None = None
+
+
+class ThreadBacktrace(BaseModel):
+    thread: int
+    tid: int | None
+    frames: list[Frame]
+
+
+class SnapshotData(BaseModel):
+    pid: int
+    executable: str
+    core_path: str
+    core_bytes: int
+    side_effects: list[str]
+    symbol_file: str | None
+    threads: list[ThreadBacktrace]
+
+
+class CoreAnalysisData(BaseModel):
+    core: str
+    core_bytes: int
+    executable: str | None
+    symbol_file: str | None
+    signal: str | None
+    threads: list[ThreadBacktrace]
 
 
 class Envelope[T: BaseModel](BaseModel):

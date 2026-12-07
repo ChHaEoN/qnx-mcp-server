@@ -1,7 +1,7 @@
 """Opt-in, read-only stdio smoke test. It assumes the developer staged a text file.
 
-With --expect-refused it checks instead that a bound non-QNX target refuses all four
-tools with unsupported_on_target and that no connection is opened during the run."""
+With --expect-refused it checks instead that a bound non-QNX target refuses the four
+base tools with unsupported_on_target and that no connection is opened during the run."""
 
 import argparse
 import asyncio
@@ -106,7 +106,7 @@ async def verify(args: argparse.Namespace) -> None:
     audit_start = args.audit_log.stat().st_size if args.audit_log.exists() else 0
     async with Client(params, read_timeout_seconds=20) as client:
         tools = (await client.list_tools()).tools
-        if {tool.name for tool in tools} != TOOLS:
+        if not TOOLS <= {tool.name for tool in tools}:
             raise RuntimeError("Unexpected tool list")
         if args.expect_refused:
             await refused(client, args.target)

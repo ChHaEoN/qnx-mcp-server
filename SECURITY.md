@@ -22,6 +22,18 @@ command flags. Filter arguments are applied on the host.
   is not atomic: symlink and replacement races remain possible. Keep roots
   narrow and free of untrusted concurrent writers and secrets, including files
   whose names alone are sensitive.
+- **Commands:** each tool runs fixed argv built by the server. A process ID is
+  the only client value placed on a target command line, validated as an
+  integer. Linux targets refuse every QNX tool before connecting.
+- **Host tools:** `thread_locations`, `analyze_core` and `snapshot_backtrace`
+  run the owner-configured `addr2line` or gdb without a shell, with a minimal
+  environment and a fixed command list. gdb reads a core copied from the
+  target, which is untrusted input to gdb; the copy lives in a private temp
+  directory and is deleted after. Only base names of target-reported modules
+  are looked up, inside the configured symbols directories.
+- **Side effects:** `snapshot_backtrace` is off unless the profile sets
+  `allow_snapshots`. It pauses the process while dumper writes a core, and the
+  core, which can hold secrets from process memory, stays in `snapshot_dir`.
 - **Audit:** local protected JSONL, default
   `$XDG_STATE_HOME/qnx-mcp/audit.jsonl` or
   `~/.local/state/qnx-mcp/audit.jsonl`. The server records dispatched calls,
@@ -32,6 +44,7 @@ command flags. Filter arguments are applied on the host.
 
 This server is not an OS sandbox. It does not constrain an agent with
 independent shell or SSH access, a hostile target administrator, or a
-compromised host. The MCP server exposes no mutation option. Future mutation
+compromised host. The MCP server exposes no mutation option beyond the opt-in
+snapshot core file. Future mutation
 previews and confirmation are deferred; SQLite approvals, expiry, single-use
 grants and a separate terminal approver are planned hardening, not shipped.

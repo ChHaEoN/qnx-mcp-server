@@ -1,5 +1,6 @@
-"""The four audited, read-only operations."""
+"""The first four audited, read-only operations and the helpers every tool shares."""
 
+import asyncio
 import codecs
 import re
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from pydantic import BaseModel
 
 from .config import TargetProfile
 from .errors import ToolFailure
-from .parsers import parse_info, parse_logs, parse_processes, parse_uname
+from .parsers import base_state, parse_info, parse_logs, parse_processes, parse_uname
 from .policy import remote_path, require_read_path, safe_text
 from .schemas import (
     Capabilities,
@@ -22,8 +23,10 @@ from .schemas import (
     LogArgs,
     LogData,
     Memory,
+    Process,
     ProcessArgs,
     ProcessData,
+    StableWait,
     SystemArgs,
     SystemData,
 )
@@ -55,9 +58,16 @@ def command_warnings(result: CommandResult) -> list[str]:
     return warnings
 
 
-async def query(session: Session, command: Command, record: Record) -> CommandResult:
-    record("command", command=command.value)
-    result = await session.run(command)
+async def query(
+    session: Session, command: Command, record: Record, *, pid: int | None = None
+) -> CommandResult:
+    """Run one allowlisted command; a PID command gets its validated PID and nothing else."""
+    if pid is None:
+        record("command", command=command.value)
+        result = await session.run(command)
+    else:
+        record("command", command=command.value, pid=pid)
+        result = await session.run(command, pid)
     if result.truncated:
         return result
     if result.exit_code != 0:
@@ -117,12 +127,24 @@ async def system_info(
         warnings.append(exc.message)
     record("sftp_probe")
     sftp = True
+    utilities: dict[str, bool | None] = {}
     try:
-        async with session.files():
-            pass
+        from .observe import utility_presence  # observe builds on this module's helpers
+
+        utilities = await utility_presence(profile, session, record)
     except (asyncssh.Error, OSError):
         sftp = False
         warnings.append("Target SFTP subsystem is unavailable to this account")
+    symbols = profile.symbols
+    capabilities = Capabilities(
+        pidin=pidin,
+        slog2info=None,
+        sftp=sftp,
+        utilities=utilities,
+        snapshots_enabled=profile.allow_snapshots,
+        symbolization=symbols is not None
+        and (symbols.addr2line is not None or symbols.gdb is not None),
+    )
     return result_for(
         profile,
         SystemData(
@@ -132,7 +154,7 @@ async def system_info(
             cpu_count=cpu_count,
             cpu_model=cpu_model,
             memory=memory,
-            capabilities=Capabilities(pidin=pidin, slog2info=None, sftp=sftp),
+            capabilities=capabilities,
         ),
         warnings,
         truncated,
@@ -168,6 +190,12 @@ async def list_processes(
     if capped:
         warnings.append("Thread limit reached; refine the filters for more detail")
     returned = {(proc.pid, thread.tid) for proc in filtered for thread in proc.threads}
+    stable, changed, more_truncated = await later_readings(session, args, filtered, record)
+    if stable is not None:
+        warnings.append(
+            f"{args.samples} readings {args.interval_ms} ms apart; a stable wait held in every "
+            "reading but may still have changed between them"
+        )
     analysis = analyze_waits(processes, returned)
     if analysis.truncated:
         warnings.append("Wait analysis reached its size limit; refine the filters")
@@ -178,10 +206,54 @@ async def list_processes(
             returned_threads=args.limit - remaining,
             permission_denied=len(_PERMISSION.findall(raw.stderr)),
             wait_analysis=analysis,
+            samples=args.samples,
+            stable_waits=stable,
+            changed_waits=changed,
         ),
         warnings,
-        raw.truncated or capped or analysis.truncated,
+        raw.truncated or capped or analysis.truncated or more_truncated,
     )
+
+
+BLOCKING_STATES = {"SEND", "REPLY", "RECEIVE", "MUTEX", "CONDVAR", "JOIN", "SEM", "SIGWAITINFO"}
+
+
+async def later_readings(
+    session: Session, args: ProcessArgs, first: list[Process], record: Record
+) -> tuple[list[StableWait] | None, int | None, bool]:
+    """Read the thread table `samples - 1` more times. A returned thread whose blocked
+    state and endpoint text are identical in every reading is a stable wait."""
+    if args.samples == 1:
+        return None, None, False
+    candidates = {
+        (proc.pid, thread.tid): (proc.executable, thread.state, thread.blocked_on.raw)
+        for proc in first
+        for thread in proc.threads
+        if base_state(thread.state) in BLOCKING_STATES
+    }
+    truncated = False
+    for _ in range(args.samples - 1):
+        await asyncio.sleep(args.interval_ms / 1000)
+        raw = await query(session, Command.PROCESSES, record)
+        truncated |= raw.truncated
+        processes, _ = parse_processes(raw.stdout)
+        seen = {
+            (proc.pid, thread.tid): (proc.executable, thread.state, thread.blocked_on.raw)
+            for proc in processes
+            for thread in proc.threads
+        }
+        candidates = {k: v for k, v in candidates.items() if seen.get(k) == v}
+    blocked_first = sum(
+        1
+        for proc in first
+        for thread in proc.threads
+        if base_state(thread.state) in BLOCKING_STATES
+    )
+    stable = [
+        StableWait(pid=pid, tid=tid, state=state, blocked=blocked)
+        for (pid, tid), (_, state, blocked) in sorted(candidates.items())
+    ]
+    return stable, blocked_first - len(stable), truncated
 
 
 async def read_system_log(

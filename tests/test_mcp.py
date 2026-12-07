@@ -33,11 +33,8 @@ async def test_contract_partial_process_data_and_local_filter(setup):
     backend, profile, audit = setup
     async with Client(create_server(profile, audit, backend)) as client:
         listed = (await client.list_tools()).tools
-        assert {t.name for t in listed} == {
-            "system_info",
-            "list_processes",
-            "read_system_log",
-            "read_file",
+        assert {"system_info", "list_processes", "read_system_log", "read_file"} <= {
+            t.name for t in listed
         }
         assert all(t.annotations.read_only_hint and t.output_schema for t in listed)
         result = await client.call_tool("list_processes", {"pid": 701, "limit": 1})
@@ -333,7 +330,7 @@ async def test_fake_stdio_subprocess(tmp_path: Path):
     )
     async with Client(params, read_timeout_seconds=15) as client:
         listed = (await client.list_tools()).tools
-        assert len(listed) == 4
+        assert len(listed) == 11
         result = await client.call_tool("system_info")
         data = result.structured_content["data"]
         assert not result.is_error

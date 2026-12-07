@@ -3,6 +3,15 @@
     "system_info": false,
     "list_processes": false,
     "read_system_log": false,
-    "read_file": false
+    "read_file": false,
+    "cpu_usage": false,
+    "memory_usage": false,
+    "process_detail": false,
+    "network_status": false,
+    "list_core_dumps": false,
+    "list_mounts": false,
+    "thread_locations": false,
+    "analyze_core": false,
+    "snapshot_backtrace": false
   }
 }

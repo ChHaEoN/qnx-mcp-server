@@ -55,8 +55,8 @@ on Linux. Configure its development-host SSH independently of guest SSH.
 
 The verified VS Code 1.142.0 approval route uses the **Local harness** with
 **Default permissions** and the project's [.vscode/settings.json](../.vscode/settings.json).
-That file sets `chat.tools.eligibleForAutoApproval` to `false` for each of the
-four QNX tool reference names. If you already have workspace settings, merge
+That file sets `chat.tools.eligibleForAutoApproval` to `false` for each QNX
+tool reference name. If you already have workspace settings, merge
 those entries. This forces a confirmation before execution even though the
 server advertises read-only tools. [VS Code approval settings](https://code.visualstudio.com/docs/agents/run/approvals#prevent-tools-from-being-auto-approved)
 
@@ -65,7 +65,7 @@ automatically executed the first read before this policy was configured.
 Copilot with the new policy still needs separate verification. Confirm the
 active harness when reproducing the test.
 
-Check that only four tools appear. Request `system_info`, decline once, and
+Check that only the tools in the README table appear. Request `system_info`, decline once, and
 confirm that no call reached the server. Approve one call, then ask for a second
 and confirm the client prompts again. Do not use session-wide or persistent
 allow grants. The automated smoke test uses the SDK client, so it does not

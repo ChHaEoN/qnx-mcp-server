@@ -16,6 +16,10 @@ from .config import TargetProfile
 from .errors import ToolFailure
 
 PIDIN_FORMAT = "%a|%b|%p|%J|%80B|%n"
+# Per-thread CPU time (%z), last CPU (%l); per-process code, data and stack sizes.
+TIMES_FORMAT = "%a|%b|%p|%J|%z|%l|%n"
+MEMORY_FORMAT = "%a|%b|%c|%d|%m|%n"
+ARGS_FORMAT = "%a|%A"
 STREAM_LIMIT = 256 * 1024
 LOG_LIMIT = 1024 * 1024
 
@@ -26,18 +30,70 @@ class Command(StrEnum):
     INFO = "pidin_info"
     PROCESSES = "pidin_threads"
     LOG = "slog2_snapshot"
+    THREAD_TIMES = "pidin_thread_times"
+    MEMORY = "pidin_memory"
+    INTERFACES = "ifconfig"
+    ROUTES = "netstat_routes"
+    SOCKETS = "netstat_sockets"
+    MOUNTS = "mount_list"
+    DISK = "df_posix"
+    # The commands below take one validated PID and nothing else.
+    PROCESS_THREADS = "pidin_pid_threads"
+    PROCESS_ARGS = "pidin_pid_arguments"
+    PROCESS_FDS = "pidin_pid_fds"
+    PROCESS_REGS = "pidin_pid_regs"
+    PROCESS_MAPS = "pidin_pid_mem"
+    # Opt-in only (allow_snapshots): writes one core file into the profile's snapshot_dir.
+    SNAPSHOT = "dumper_snapshot"
 
 
-def command_line(profile: TargetProfile, command: Command) -> str:
-    utilities = profile.utilities
-    argv = {
-        # QNX uname prints -p with no separating space after other fields, so ask for it alone.
-        Command.UNAME: (utilities.uname, "-srm"),
-        Command.PROCESSOR: (utilities.uname, "-p"),
-        Command.INFO: (utilities.pidin, "info"),
-        Command.PROCESSES: (utilities.pidin, "-v", "-F", PIDIN_FORMAT),
-        Command.LOG: (utilities.slog2info, "-f", "-s", "-t"),
-    }[command]
+PID_COMMANDS = frozenset(
+    {
+        Command.PROCESS_THREADS,
+        Command.PROCESS_ARGS,
+        Command.PROCESS_FDS,
+        Command.PROCESS_REGS,
+        Command.PROCESS_MAPS,
+        Command.SNAPSHOT,
+    }
+)
+MAX_PID = 2**31 - 1
+
+
+def command_line(profile: TargetProfile, command: Command, pid: int | None = None) -> str:
+    """The fixed argv for `command`. A PID command takes one validated integer and no text."""
+    if (command in PID_COMMANDS) != (pid is not None):
+        raise ToolFailure("internal_error", "Command and PID argument do not match")
+    if pid is not None and (type(pid) is not int or not 1 <= pid <= MAX_PID):
+        raise ToolFailure("invalid_arguments", "PID must be a positive integer")
+    u = profile.utilities
+    target = ("-p", str(pid)) if pid is not None else ()
+    if command is Command.SNAPSHOT:
+        if not profile.allow_snapshots or profile.snapshot_dir is None:
+            raise ToolFailure("snapshots_disabled", "This target profile does not allow snapshots")
+        # -I puts the PID in the core file name; the directory is owner configuration.
+        argv: tuple[str, ...] = (u.dumper, "-I", *target, "-d", profile.snapshot_dir)
+    else:
+        argv = {
+            # QNX uname prints -p with no separating space after other fields, so ask alone.
+            Command.UNAME: (u.uname, "-srm"),
+            Command.PROCESSOR: (u.uname, "-p"),
+            Command.INFO: (u.pidin, "info"),
+            Command.PROCESSES: (u.pidin, "-v", "-F", PIDIN_FORMAT),
+            Command.LOG: (u.slog2info, "-f", "-s", "-t"),
+            Command.THREAD_TIMES: (u.pidin, "-F", TIMES_FORMAT),
+            Command.MEMORY: (u.pidin, "-F", MEMORY_FORMAT),
+            Command.INTERFACES: (u.ifconfig,),
+            Command.ROUTES: (u.netstat, "-rn"),
+            Command.SOCKETS: (u.netstat, "-an"),
+            Command.MOUNTS: (u.mount,),
+            Command.DISK: (u.df, "-P"),
+            Command.PROCESS_THREADS: (u.pidin, *target, "-v", "-F", PIDIN_FORMAT),
+            Command.PROCESS_ARGS: (u.pidin, *target, "-F", ARGS_FORMAT),
+            Command.PROCESS_FDS: (u.pidin, *target, "fds"),
+            Command.PROCESS_REGS: (u.pidin, *target, "regs"),
+            Command.PROCESS_MAPS: (u.pidin, *target, "mem"),
+        }[command]
     return "LC_ALL=C " + shlex.join(argv)
 
 
@@ -53,6 +109,7 @@ class CommandResult:
 class Entry:
     kind: Literal["file", "directory", "symlink", "other"]
     size: int | None = None
+    mtime: int | None = None
 
 
 class Files(Protocol):
@@ -65,7 +122,7 @@ class Files(Protocol):
 class Session(Protocol):
     @property
     def fingerprint(self) -> str: ...
-    async def run(self, command: Command) -> CommandResult: ...
+    async def run(self, command: Command, pid: int | None = None) -> CommandResult: ...
     def files(self) -> AbstractAsyncContextManager[Files]: ...
 
 
@@ -81,7 +138,7 @@ def entry_from(attrs: asyncssh.SFTPAttrs) -> Entry:
     if attrs.type == asyncssh.FILEXFER_TYPE_DIRECTORY or (mode is not None and stat.S_ISDIR(mode)):
         return Entry("directory")
     if attrs.type == asyncssh.FILEXFER_TYPE_REGULAR or (mode is not None and stat.S_ISREG(mode)):
-        return Entry("file", attrs.size)
+        return Entry("file", attrs.size, attrs.mtime)
     return Entry("other")
 
 
@@ -129,10 +186,10 @@ class AsyncSession:
             raise ToolFailure("host_key_mismatch", "No SSH server host key was verified")
         return key.get_fingerprint("sha256")
 
-    async def run(self, command: Command) -> CommandResult:
-        limit = LOG_LIMIT if command is Command.LOG else STREAM_LIMIT
+    async def run(self, command: Command, pid: int | None = None) -> CommandResult:
+        limit = LOG_LIMIT if command in (Command.LOG, Command.MEMORY) else STREAM_LIMIT
         async with self.connection.create_process(
-            command_line(self.profile, command), encoding=None, request_pty=False
+            command_line(self.profile, command, pid), encoding=None, request_pty=False
         ) as proc:
             proc.stdin.write_eof()
 

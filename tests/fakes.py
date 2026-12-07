@@ -2,7 +2,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 
+import asyncssh
+
 from qnx_mcp.transport import Command, CommandResult, Entry
+
+from . import synthetic_reports as sr
 
 FIXTURES = Path(__file__).parent / "fixtures/synthetic"
 
@@ -38,18 +42,25 @@ class FakeFiles:
             "/data/demo": Entry("directory"),
             "/data/demo/link": Entry("symlink"),
             "/data/demo/fifo": Entry("other"),
+            "/dev": Entry("directory"),
+            "/dev/ser1": Entry("other"),
+            "/dev/shmem": Entry("directory"),
+            "/var/dumps": Entry("directory"),
         }
         self.contents: dict[str, bytes] = {}
         self.canonical: dict[str, str] = {}
         self.reads: list[tuple[str, int, int]] = []
         self.listings: list[str] = []
+        self.denied: set[str] = set()
         self.add("/data/demo/probe.txt", b"original synthetic marker\n")
 
-    def add(self, path: str, content: bytes) -> None:
-        self.entries[path] = Entry("file", len(content))
+    def add(self, path: str, content: bytes, mtime: int | None = None) -> None:
+        self.entries[path] = Entry("file", len(content), mtime)
         self.contents[path] = content
 
     async def lstat(self, path: str) -> Entry:
+        if path not in self.entries:
+            raise asyncssh.SFTPNoSuchFile("synthetic")
         return self.entries[path]
 
     async def realpath(self, path: str) -> str:
@@ -62,6 +73,10 @@ class FakeFiles:
     async def listdir(self, path: str, limit: int) -> tuple[list[tuple[str, Entry]], bool]:
         """Children in insertion order, like an unsorted readdir, stopping after the limit."""
         self.listings.append(path)
+        if path in self.denied:
+            raise asyncssh.SFTPPermissionDenied("synthetic")
+        if self.entries.get(path, Entry("other")).kind != "directory":
+            raise asyncssh.SFTPNoSuchFile("synthetic")
         children = [
             (PurePosixPath(p).name, e)
             for p, e in self.entries.items()
@@ -83,7 +98,28 @@ class FakeBackend:
                 fixture("pidin.txt"), "fixture: Operation not permitted"
             ),
             Command.LOG: CommandResult(fixture("slog2.txt")),
+            Command.THREAD_TIMES: CommandResult(sr.TIMES_1),
+            Command.MEMORY: CommandResult(sr.MEMORY),
+            Command.INTERFACES: CommandResult(sr.IFCONFIG),
+            Command.ROUTES: CommandResult(sr.ROUTES),
+            Command.SOCKETS: CommandResult(sr.SOCKETS),
+            Command.MOUNTS: CommandResult(sr.MOUNTS),
+            Command.DISK: CommandResult(sr.DF),
+            Command.SNAPSHOT: CommandResult("", "Unable to find link_map.: No error\n"),
         }
+        # PID commands answer for PID 701 only; any other PID sees an empty table.
+        self.pid_results = {
+            Command.PROCESS_THREADS: sr.THREADS_701,
+            Command.PROCESS_ARGS: sr.ARGS_701,
+            Command.PROCESS_FDS: sr.FDS_701,
+            Command.PROCESS_REGS: sr.REGS_701,
+            Command.PROCESS_MAPS: sr.MAPS_701,
+        }
+        # A second reading of a command returns this instead, when set.
+        self.second: dict[Command, CommandResult] = {
+            Command.THREAD_TIMES: CommandResult(sr.TIMES_2)
+        }
+        self.pids: list[int | None] = []
         self.filesystem = FakeFiles()
         self.commands: list[Command] = []
         self.connections = 0
@@ -96,8 +132,20 @@ class FakeBackend:
             raise self.connect_error
         yield self
 
-    async def run(self, command: Command) -> CommandResult:
+    async def run(self, command: Command, pid: int | None = None) -> CommandResult:
+        repeat = command in self.commands
         self.commands.append(command)
+        self.pids.append(pid)
+        if command in self.pid_results:
+            if pid == 701:
+                return CommandResult(self.pid_results[command])
+            header = self.pid_results[command].split("\n", 1)[0] + "\n"
+            return CommandResult(header, sr.DENIED if pid == 1 else "")
+        if command is Command.SNAPSHOT:
+            self.filesystem.entries["/data/demo/cores"] = Entry("directory")
+            self.filesystem.add(f"/data/demo/cores/client-{pid}.core", b"SYNTHETIC-CORE")
+        if repeat and command in self.second:
+            return self.second[command]
         return self.results[command]
 
     @asynccontextmanager

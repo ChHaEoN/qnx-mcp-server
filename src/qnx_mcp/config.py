@@ -22,6 +22,11 @@ class UtilityPaths(BaseModel):
     uname: str = "/system/bin/uname"
     pidin: str = "/proc/boot/pidin"
     slog2info: str = "/proc/boot/slog2info"
+    ifconfig: str = "/system/bin/ifconfig"
+    netstat: str = "/system/bin/netstat"
+    mount: str = "/proc/boot/mount"
+    df: str = "/system/bin/df"
+    dumper: str = "/system/bin/dumper"
 
     @field_validator("*")
     @classmethod
@@ -30,6 +35,39 @@ class UtilityPaths(BaseModel):
         if path == PurePosixPath("/") or len(value) > 256:
             raise ValueError("Expected a short absolute utility path")
         return str(path)
+
+
+HostPath = Annotated[str, Field(min_length=1, max_length=1024, pattern=r"^[^\x00-\x1f\x7f:]*$")]
+
+
+class SymbolConfig(BaseModel):
+    """Host-side symbolization: directories of unstripped target binaries and the SDK tools.
+
+    Every path is on the MCP host, chosen by the owner; nothing here reaches the target."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    dirs: Annotated[tuple[HostPath, ...], Field(min_length=1, max_length=8)]
+    addr2line: HostPath | None = None
+    gdb: HostPath | None = None
+    # The SDK's gdb refuses to start without these; default: the server's own environment.
+    qnx_host: HostPath | None = None
+    qnx_target: HostPath | None = None
+
+    @field_validator("dirs", mode="before")
+    @classmethod
+    def dirs_from_yaml(cls, value: object) -> object:
+        return tuple(value) if isinstance(value, list) else value
+
+
+def target_dir(value: str) -> str:
+    path = remote_path(value)
+    if (
+        len(path.parts) < 2
+        or len(value) > 1024
+        or any(path.is_relative_to(denied) for denied in DENIED_ROOTS)
+    ):
+        raise ValueError("Use an application directory; /, /dev and /proc are forbidden")
+    return str(path)
 
 
 class TargetProfile(BaseModel):
@@ -47,6 +85,30 @@ class TargetProfile(BaseModel):
         "/data/home/qnxuser/qnx-mcp-demo",
     )
     utilities: UtilityPaths = Field(default_factory=UtilityPaths)
+    # Where dumper writes crash cores on this target; listed by name, size and time only.
+    dump_dir: str = "/var/dumps"
+    symbols: SymbolConfig | None = None
+    # snapshot_backtrace is off unless the owner sets both: dumper writes a core of a live
+    # process into snapshot_dir, which must lie inside a read root so SFTP can fetch it.
+    allow_snapshots: bool = False
+    snapshot_dir: str | None = None
+
+    @field_validator("dump_dir", "snapshot_dir")
+    @classmethod
+    def valid_target_dir(cls, value: str | None) -> str | None:
+        return None if value is None else target_dir(value)
+
+    @model_validator(mode="after")
+    def snapshot_settings(self) -> "TargetProfile":
+        if self.allow_snapshots:
+            if self.snapshot_dir is None:
+                raise ValueError("allow_snapshots needs a snapshot_dir")
+            path = PurePosixPath(self.snapshot_dir)
+            if not any(path.is_relative_to(root) for root in self.read_roots):
+                raise ValueError("snapshot_dir must lie inside a read root")
+            if self.symbols is None or self.symbols.gdb is None:
+                raise ValueError("allow_snapshots needs symbols.gdb on the host")
+        return self
 
     @field_validator("user")
     @classmethod
@@ -78,9 +140,22 @@ class TargetProfile(BaseModel):
             path = Path(value).expanduser()
             return str(path if path.is_absolute() else directory / path)
 
-        return self.model_copy(
-            update={"key_path": absolute(self.key_path), "known_hosts": absolute(self.known_hosts)}
-        )
+        update: dict[str, object] = {
+            "key_path": absolute(self.key_path),
+            "known_hosts": absolute(self.known_hosts),
+        }
+        if self.symbols is not None:
+            s = self.symbols
+            update["symbols"] = s.model_copy(
+                update={
+                    "dirs": tuple(absolute(d) for d in s.dirs),
+                    "addr2line": absolute(s.addr2line) if s.addr2line else None,
+                    "gdb": absolute(s.gdb) if s.gdb else None,
+                    "qnx_host": absolute(s.qnx_host) if s.qnx_host else None,
+                    "qnx_target": absolute(s.qnx_target) if s.qnx_target else None,
+                }
+            )
+        return self.model_copy(update=update)
 
 
 class ProfileLoader(yaml.SafeLoader):

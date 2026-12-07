@@ -55,12 +55,24 @@ and big-endian targets are not.
 
 ## Tools
 
-| Tool | Inputs | Evidence |
-| --- | --- | --- |
-| `system_info` | None | QNX release/machine, CPU and approximate memory from `uname` and `pidin info`; observed SFTP availability. |
-| `list_processes` | Optional `pid`, executable substring `name`, thread `limit` | PID/TID, scheduling state, priority, observed IPC peer/channel IDs, wait-for analysis. |
-| `read_system_log` | Optional `buffer_set`, `pid`, `severity_max`, `since_epoch_ms`, `until_epoch_ms`, `limit` | Bounded `slog2info -f -s -t` snapshot, filtered locally. Lower severity numbers are more urgent. |
-| `read_file` | Absolute `path`, optional `offset`, `max_bytes`, `line_numbers` | Bounded UTF-8 file page with `first_line`, or sorted directory entries, under an approved root. Follow `next_offset`. |
+| Tool | What it shows |
+| --- | --- |
+| `system_info` | QNX release, CPU, memory, and which utilities the target has. |
+| `list_processes` | Threads, states and IPC waits, with a wait-for analysis. Several samples show which waits stay stuck. |
+| `process_detail` | One process: arguments, threads and open connections. Never its environment. |
+| `cpu_usage` | CPU share per process and thread over 1-5 s. Shows hogs and starved READY threads. |
+| `memory_usage` | Free and total memory, and code, data and stack per process. |
+| `network_status` | Interfaces, routes and sockets. |
+| `list_mounts` | Mounted filesystems, their usage, and the names under `/dev`. |
+| `list_core_dumps` | Core files in the dump directory, with size and time. |
+| `read_system_log` | A bounded, filtered `slog2info` snapshot. |
+| `read_file` | A text page or a directory listing under an approved root. |
+| `thread_locations` | Where each thread stands now, as function and source line if symbols are configured. |
+| `analyze_core` | Per-thread backtraces from a core file, read by host gdb. Needs gdb in the profile. |
+| `snapshot_backtrace` | Off by default. Pauses one process to take a core, then backtraces it. Leaves the core file on the target. |
+
+[Tool reference](docs/tools.md) lists the exact target commands, the profile
+fields for symbols and snapshots, and what the validated guest did not allow.
 
 Every successful response includes a target ID, observation time, status,
 warnings and a truncation flag. `partial` means some evidence is unavailable or
@@ -102,7 +114,9 @@ script; no demo video is bundled. <!-- TODO: replace with the video link once th
 ## Safety
 
 The server binds one trusted profile at startup. It accepts no arbitrary host,
-shell command, target write, execution, delete or cloud action. It verifies SSH
+shell command, target write, execution, delete or cloud action. The one exception
+is `snapshot_backtrace`, which the profile must enable: it pauses the process
+and writes a core file on the target. It verifies SSH
 host keys, uses a non-root account, bounds reads, checks path components and
 writes a private audit log. Configure the client to ask before every call:
 Claude Desktop needs **Manual** permission mode and VS Code needs the workspace
