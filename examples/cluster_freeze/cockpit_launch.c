@@ -134,8 +134,8 @@ int main(int argc, char **argv)
              long_run && WATCHDOG_SECONDS > 12 ? WATCHDOG_SECONDS : 12);
     pid_t display = start("./cluster_display", fusion_pid_arg, fusion_chid_arg, diag_pid_arg,
                           diag_chid_arg, frames_arg, &display_ready, &display_report);
-    note(1, "cockpit started in %s mode: radar %ld, fusion %ld, diag %ld, display %ld", mode,
-         (long)radar, (long)fusion, (long)diag, (long)display);
+    note(1, "cockpit started: radar %ld, fusion %ld, diag %ld, display %ld", (long)radar,
+         (long)fusion, (long)diag, (long)display);
     printf("COCKPIT_READY mode=%s launcher=%ld radar=%ld radar_chid=%d fusion=%ld "
            "fusion_chid=%d diag=%ld diag_chid=%d display=%ld\n",
            mode, (long)getpid(), (long)radar, radar_chid, (long)fusion, fusion_chid,
