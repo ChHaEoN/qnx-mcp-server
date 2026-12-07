@@ -2,7 +2,8 @@
 
 A read-only MCP server for diagnosing a QNX 8.0 target from a Linux development
 host. The local demo reproduces a real synchronous IPC deadlock in two original
-C programs and shows the wait cycle from structured QNX evidence.
+C programs and shows the wait cycle from structured QNX evidence. Another sample
+follows a request that hangs between a QNX guest and a Linux guest.
 
 ## Why QNX
 
@@ -22,6 +23,10 @@ Validated: **x86_64 QEMU** and **aarch64 QEMU (virt)**. Both guests run on one
 series with 8.0.5 components**; the demos build with `qcc -Vgcc_ntox86_64` or
 `-Vgcc_ntoaarch64le`. The MCP process itself needs no SDK, compiler, AWS
 credentials, or application-side LLM key.
+
+Also run under a hypervisor: the **QNX Hypervisor 8.0.5** AMI on an AWS
+**c7g.metal** instance, with a QNX guest and a Linux guest. See
+[Two guests under a hypervisor](#two-guests-under-a-hypervisor).
 
 ## Install and connect
 
@@ -50,8 +55,12 @@ credentials, or application-side LLM key.
 The server waits for MCP on stdin. It does not listen on a network port. With no
 `--profile`, it uses the loopback x86_64 QEMU defaults shown in the sample YAML.
 An owner-selected YAML can point at another QNX 8.0 target without code changes,
-but only the two local QEMU guests are validated. Real ARM hardware, other BSPs
-and big-endian targets are not.
+but only the two local QEMU guests and the hypervisor setup below have been
+checked. Other ARM hardware, other BSPs and big-endian targets have not.
+
+To read more than one target in a session, start the server with `--target-set`
+instead. Each call then names one of the targets bound at startup. See
+[named target sets](docs/target-sets.md).
 
 ## Tools
 
@@ -95,21 +104,44 @@ A's thread 2 is idle on channel 6, and `peer_tid` stays null because `pidin` giv
 The [instrument-cluster freeze](examples/cluster_freeze/README.md) simulates a
 cockpit whose radar fault freezes the whole cluster.
 
+The [cross-partition request hang](examples/partition_hang/README.md) simulates a
+cockpit whose QNX cluster service asks the infotainment side for data. In the
+fault run the responder withholds its answer, and the service, which calls
+`MsgSend` with no deadline, makes no progress. The tools observe the QNX side;
+the link to the other partition is inferred from the bridge's log. The `--fixed`
+run bounds the wait with `TimerTimeout` and shows the data as stale. That limits
+the effect in the cluster service; the responder's fault remains.
+
 [Manual verification](docs/manual-testing.md) describes the tested QEMU paths
 and the separate SDK-free checks. [Demo storyboard](docs/demo.md) is a recording
 script; no demo video is bundled. <!-- TODO: replace with the video link once the video is public. -->
 
+## Two guests under a hypervisor
+
+A development simulation of the cross-partition case, on the QNX Hypervisor
+8.0.5 AMI on AWS c7g.metal with a QNX guest and a Linux guest:
+
+- The four read tools answered on the hypervisor host and on the QNX guest.
+- The Linux guest was bound as a Linux target, and the four tools rejected it
+  before any connection was made. The server reads no Linux processes or logs.
+- The sample's fault run hung, its `--fixed` run finished degraded with the
+  responder still in fault mode, and its healthy run completed.
+
+The developer starts the guests and the sample and applies any fix by hand. The
+server only reads. This repository does not include a guide to setting up the
+hypervisor or its guests.
+
 ## Safety
 
-The server binds one trusted profile at startup. It accepts no arbitrary host,
-shell command, target write, execution, delete or cloud action. It verifies SSH
-host keys, uses a non-root account, bounds reads, checks path components and
-writes a private audit log. Configure the client to ask before every call:
-Claude Desktop needs **Manual** permission mode and VS Code needs the workspace
-policy in [client setup](docs/clients.md). Annotations describe intent and do
-not enforce consent. Target text can contain
-prompt injection and must be treated as data. See [SECURITY.md](SECURITY.md) for
-the trust boundary, path race limitation and planned hardening.
+The server binds one trusted profile, or one named target set, at startup. It
+accepts no arbitrary host, shell command, target write, execution, delete or
+cloud action. It verifies SSH host keys, uses a non-root account, bounds reads,
+checks path components and writes a private audit log. Configure the client to
+ask before every call: Claude Desktop needs **Manual** permission mode and VS
+Code needs the workspace policy in [client setup](docs/clients.md). Annotations
+describe intent and do not enforce consent. Target text can contain prompt
+injection and must be treated as data. See [SECURITY.md](SECURITY.md) for the
+trust boundary, path race limitation and planned hardening.
 
 ## Development
 
@@ -123,8 +155,8 @@ uv build --wheel --no-sources
 
 Public CI uses Linux and hand-written synthetic fixtures with a fake SSH/SFTP
 backend. It does not use QNX, credentials or target captures. Real target
-validation is a separate opt-in check. [ROADMAP.md](ROADMAP.md) lists what this
-release covers and the planned two-guest scenario.
+validation is a separate opt-in check. [ROADMAP.md](ROADMAP.md) lists what is
+covered and what is not built.
 
 Original code is [MIT licensed](LICENSE). QNX software, images, SDK files,
 vendor samples and target captures are not distributed. Obtain vendor
