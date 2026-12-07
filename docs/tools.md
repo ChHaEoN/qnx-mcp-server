@@ -5,7 +5,8 @@ sends a shell string, a flag or a path to run. The only client values that reach
 a target command line are integers (a process ID, and for the control tier a
 thread ID, priority or run mask) and members of fixed lists. Every call is
 audited, every result uses the same envelope (`target_id`, `observed_at`,
-`status`, `warnings`, `truncated`), and target text is returned as data.
+`status`, `warnings`, `truncated`, `missing`, `resource_uri`), and target text is
+returned as data.
 
 Visibility follows the SSH account. A non-root account sees its own processes
 and fewer details of others. Results say so in `visibility` or `warnings`.
@@ -31,6 +32,41 @@ and fewer details of others. Results say so in `visibility` or `warnings`.
 | --- | --- | --- |
 | `thread_locations` | `pidin -p PID -v -F ...`, `pidin -p PID regs`, `pidin -p PID mem`; host `addr2line` | Each thread's instruction and stack pointer, the module and offset it falls in, and function and source line when `symbols` is configured. Other register values are not returned. Select by `pid` or by an exact process `name`. |
 | `analyze_core` | SFTP copy of one core from `dump_dir` or `snapshot_dir`; host gdb in batch mode | Advertised only when `symbols.gdb` is set. Fixed gdb commands: no init files, no auto-loaded scripts, no debuginfod, frame arguments not printed, then `thread apply all bt 32`. The host copy is deleted after. |
+
+## Investigate over time
+
+| Tool | Runs | Notes |
+| --- | --- | --- |
+| `capture_snapshot` | `pidin -v -F "%a\|%b\|%p\|%J\|%80B\|%n"`, `pidin -F "%a\|%b\|%p\|%J\|%z\|%l\|%n"`, `slog2info -f -s -t` | Select by `pids` or exact `names`. Keeps each thread's state, priority, block and CPU time, and per process the count of log entries by buffer set and code. The snapshot lives in server memory (16 at most, oldest dropped) and is bound to its target. |
+| `compare_snapshots` | Nothing | Two to eight snapshots of one target, in capture order. Per thread: state, priority and CPU time deltas. Per process: which log codes advanced. A thread whose state did not change is not called stuck: CPU time and log codes are the evidence of progress. |
+| `analyze_waits` | Nothing with `snapshot_id`; otherwise the `list_processes` query | Follows who waits on whom from `pid` or from every blocked thread, up to `max_depth`. Each edge says `observed` (pidin named the peer) or `inferred`, with the reason. Each chain says why it stops: end of waits, a process that is not visible, a mutex owner pidin did not report, a network stack, the depth limit, or a cycle. Only a cycle of observed edges is reported as observed. |
+| `query_events` | `slog2info -f -s -t` | Several buffer sets merged in time order. `contains`, `codes`, `pid`, `since_epoch_ms` and `until_epoch_ms` are applied on the host; nothing the client sends reaches the command line. Pages with `cursor`; the cursor is tied to the same filters. A buffer set that was not seen is listed in `missing`. |
+| `compare_artifacts` | SFTP `lstat`, `realpath` and read under `read_roots` | sha256 of the target file and, for ELF, the class, machine, type, GNU build ID, interpreter and `DT_NEEDED`, parsed on the host without running anything. With `host_file`, the same for a base name found in `symbols.dirs`. The verdict is `identical`, `same_build_id`, `different_build` or `different_bytes`. |
+| `core_frame_variables` | SFTP copy of one core, host gdb; for a snapshot core also `pidin -p PID -v -F ...` and `pidin -p PID mem` | Advertised only when `symbols.gdb` is set. Same gdb safety flags as `analyze_core`, then `thread N`, `frame N`, `info args`, `info locals` and four words at the stack pointer. Values are print-limited. A thread that is not in the core is refused with `thread_not_found`. |
+
+The investigation tools are read-only (`readOnlyHint: true`).
+
+### Resources
+
+A result cut to fit a response stores the full result in server memory and
+names it in `resource_uri`, also returned as an MCP resource link. Read it with
+`resources/read`; each page holds up to 100 items and names the next page.
+`resources/list` lists what is stored. URIs look like
+`runtimelens://events/<id>/<page>`. Up to 16 results are kept, oldest dropped,
+and nothing survives a server restart. `read_system_log`, `capture_snapshot`
+and `query_events` use them.
+
+### Missing information
+
+`missing` lists what a result does not cover, each with a `reason` and a
+`scope`:
+
+| Reason | Meaning |
+| --- | --- |
+| `unsupported_on_target` | The target lacks the utility, or the frame has no symbols to resolve. |
+| `permission_denied` | The account could not read it. |
+| `truncated` | The result was cut; `next_cursor` continues it where a tool pages. |
+| `not_found` | The tool searched and found nothing. Status stays `ok`. |
 
 ## Opt-in, with side effects
 
@@ -151,3 +187,17 @@ Checked with the non-root account on the x86_64 QEMU guest:
   qualitative check, not a guarantee.
 - The aarch64 register names (`pc`, `sp`) are parsed but were not checked on an
   aarch64 guest.
+- `compare_snapshots` on a frozen display process showed its threads'
+  CPU time and log codes not advancing, while a neighbour's heartbeat code
+  advanced and its work codes did not. `analyze_waits` on the same snapshot
+  followed the display's wait to the fusion process and stopped where pidin did
+  not report a mutex owner.
+- A crashed process's slog2 buffer set disappeared shortly after the crash.
+  Query its buffer set with `query_events` soon after the crash; a later query
+  lists it in `missing` as `not_found`.
+- In a core the account took itself, the stack beyond the registers read as
+  fill bytes. `core_frame_variables` resolved the function and the names of
+  locals, marked `stack_readable: false` and listed `permission_denied`.
+  A thread blocked in libc stops at a libc frame without symbols.
+- The guest clock ran a few seconds behind the host's. Give
+  `since_epoch_ms` and `until_epoch_ms` in target time.

@@ -69,7 +69,21 @@ and big-endian targets are not.
 | `read_file` | A text page or a directory listing under an approved root. |
 | `thread_locations` | Where each thread stands now, as function and source line if symbols are configured. |
 | `analyze_core` | Per-thread backtraces from a core file, read by host gdb. Needs gdb in the profile. |
+| `core_frame_variables` | One frame's arguments and locals from a core file, read by host gdb. |
 | `snapshot_backtrace` | Off by default. Pauses one process to take a core, then backtraces it. Leaves the core file on the target. |
+
+To follow a problem over time:
+
+| Tool | What it shows |
+| --- | --- |
+| `capture_snapshot` | Threads, CPU time and log counts of chosen processes, kept in server memory. |
+| `compare_snapshots` | What changed between snapshots: CPU time, states and log codes. |
+| `analyze_waits` | Who waits on whom. Each hop says whether pidin reported it or it is inferred. |
+| `query_events` | Several log buffer sets in time order, searched on the host, with paging. |
+| `compare_artifacts` | Whether a binary on the target matches the one you built: hash, build ID and libraries. |
+
+Large results are kept as `runtimelens://` resources to read page by page.
+`missing` says what a result could not see and why.
 
 The control tier changes the target. It is off unless a target profile enables it.
 It acts only on processes the profile lists.
@@ -87,7 +101,7 @@ allow. On that guest the non-root account could signal its own processes, but
 `slay` changed nothing.
 
 Every successful response includes a target ID, observation time, status,
-warnings and a truncation flag. `partial` means some evidence is unavailable or
+warnings, a truncation flag and a list of missing information. `partial` means some evidence is unavailable or
 clipped; a QNX query can return exit code zero and still have permission denials.
 The parser uses the real-target-verified `%80B` width. Cross-UID visibility is restricted, and the
 process list is not an atomic or system-wide snapshot. [QNX pidin reference](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html)

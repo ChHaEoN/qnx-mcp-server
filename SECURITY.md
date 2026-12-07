@@ -33,6 +33,18 @@ command flags. Filter arguments are applied on the host.
   target, which is untrusted input to gdb; the copy lives in a private temp
   directory and is deleted after. Only base names of target-reported modules
   are looked up, inside the configured symbols directories.
+- **Investigation tools:** `capture_snapshot`, `compare_snapshots`,
+  `analyze_waits`, `query_events`, `compare_artifacts` and
+  `core_frame_variables` are read-only. Snapshots and cut results are kept in
+  server memory, bounded in count and size, bound to their target, and served
+  back only as `runtimelens://` resources over the same stdio session; they hold
+  target text, so treat them like any result. `query_events` filters on the
+  host: search text never reaches the target. `compare_artifacts` reads a target
+  file under the read roots with the same checks as `read_file`, up to a size
+  limit, and a host file only by base name inside the symbols directories.
+  `core_frame_variables` runs host gdb on a copied core with the same flags as
+  `analyze_core`; argument and local values from process memory can hold
+  secrets.
 - **Side effects:** `snapshot_backtrace` is off unless the profile sets
   `allow_snapshots`. It pauses the process while dumper writes a core, and the
   core, which can hold secrets from process memory, stays in `snapshot_dir`.
