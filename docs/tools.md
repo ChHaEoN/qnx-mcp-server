@@ -117,8 +117,8 @@ utilities:
   slay: /system/bin/slay
 ```
 
-A profile refuses `user: root` unless it also sets `lab_root: true`, and
-`lab_root` is refused unless `control.enabled` is true and the user is root.
+A profile refuses `user: root` unless it also sets `lab_privileged: true`, and
+`lab_privileged` is refused unless `control.enabled` is true and the user is root.
 It exists for lab targets, where QNX 8 lets only a privileged account change
 another process. With it every tool on that target runs as root, so results
 show more than the non-root account sees, and the control tools are no longer

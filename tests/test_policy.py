@@ -46,18 +46,18 @@ def test_config_rejects_ambiguous_or_broad_policy(tmp_path: Path):
         TargetProfile(user="root")
 
 
-def test_root_login_needs_lab_root_and_the_control_tier():
+def test_root_login_needs_lab_privileged_and_the_control_tier():
     control = {"enabled": True, "processes": ["diag_svc"]}
     with pytest.raises(ValidationError, match="non-root"):
         TargetProfile.model_validate({"user": "Root", "control": control})
     with pytest.raises(ValidationError, match="control.enabled"):
-        TargetProfile.model_validate({"user": "root", "lab_root": True})
+        TargetProfile.model_validate({"user": "root", "lab_privileged": True})
     with pytest.raises(ValidationError, match="root login"):
-        TargetProfile.model_validate({"lab_root": True, "control": control})
+        TargetProfile.model_validate({"lab_privileged": True, "control": control})
     with pytest.raises(ValidationError, match="bool"):
-        TargetProfile.model_validate({"user": "root", "lab_root": "yes", "control": control})
-    lab = TargetProfile.model_validate({"user": "root", "lab_root": True, "control": control})
-    assert lab.user == "root" and lab.lab_root and lab.control.enabled
+        TargetProfile.model_validate({"user": "root", "lab_privileged": "yes", "control": control})
+    lab = TargetProfile.model_validate({"user": "root", "lab_privileged": True, "control": control})
+    assert lab.user == "root" and lab.lab_privileged and lab.control.enabled
 
 
 def test_sample_profiles_load_for_both_architectures():

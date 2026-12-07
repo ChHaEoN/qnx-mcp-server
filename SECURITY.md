@@ -67,7 +67,7 @@ command flags. Filter arguments are applied on the host.
   exactly as written; the client only names it, so the owner is responsible for
   what each action does. Annotations say `readOnlyHint: false`, and
   `destructiveHint: true` for `signal_process` and `run_action`. A root login is
-  refused unless the profile sets `lab_root: true` with the control tier
+  refused unless the profile sets `lab_privileged: true` with the control tier
   enabled; that is for lab targets only, and every tool on such a target runs
   with root's view and rights.
 - **Control side effects:** a lower priority or a narrow run mask can starve
