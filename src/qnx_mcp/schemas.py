@@ -1,4 +1,4 @@
-"""Explicit input and output schemas for the read tools."""
+"""Explicit input and output schemas for every tool."""
 
 from datetime import datetime
 from typing import Annotated, Literal
@@ -125,6 +125,35 @@ class CoreAnalysisArgs(Input):
     executable: ProcessName | None = Field(
         default=None,
         description="Binary name in the symbols directories; default: from the core name",
+    )
+
+
+Tid = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
+
+class PriorityArgs(Input):
+    pid: Pid
+    tid: Tid | None = Field(default=None, description="One thread; default: slay's own choice")
+    priority: int = Field(ge=1, le=63)
+    policy: Literal["fifo", "rr", "other"] | None = Field(
+        default=None, description="Scheduling policy; default: keep the current one"
+    )
+
+
+class RunmaskArgs(Input):
+    pid: Pid
+    tid: Tid | None = None
+    runmask: int = Field(ge=1, le=2**32 - 1, description="CPU bit mask; bit 0 is CPU 0")
+
+
+class SignalArgs(Input):
+    pid: Pid
+    signal: Literal["TERM", "KILL", "INT", "HUP", "USR1", "USR2", "STOP", "CONT"]
+
+
+class ActionArgs(Input):
+    name: str = Field(
+        pattern=r"^[a-z][a-z0-9_-]{0,47}$", description="An action this target's profile defines"
     )
 
 
@@ -493,6 +522,74 @@ class CoreAnalysisData(BaseModel):
     symbol_file: str | None
     signal: str | None
     threads: list[ThreadBacktrace]
+
+
+class ThreadChange(BaseModel):
+    tid: int
+    state: str | None
+    priority_before: int | None
+    policy_before: str | None
+    priority_after: int | None
+    policy_after: str | None
+
+
+class PriorityData(BaseModel):
+    pid: int
+    executable: str
+    tid: int | None
+    requested: str
+    command: str
+    exit_code: int | None
+    applied: bool
+    threads: list[ThreadChange]
+    side_effects: list[str]
+
+
+class ThreadMask(BaseModel):
+    tid: int
+    runmask: str | None
+    inherit_mask: str | None
+
+
+class RunmaskData(BaseModel):
+    pid: int
+    executable: str
+    tid: int | None
+    requested: str
+    command: str
+    exit_code: int | None
+    # None when the account cannot read run masks back.
+    applied: bool | None
+    read_back: list[ThreadMask]
+    side_effects: list[str]
+
+
+class ThreadState(BaseModel):
+    tid: int
+    state: str
+
+
+class SignalData(BaseModel):
+    pid: int
+    executable: str
+    signal: str
+    command: str
+    delivered: bool
+    still_exists: bool
+    threads_after: list[ThreadState]
+    side_effects: list[str]
+
+
+class ActionData(BaseModel):
+    name: str
+    argv: list[str]
+    cwd: str | None
+    detach: bool
+    exit_code: int | None
+    started_pid: int | None
+    stdout: str
+    stderr: str
+    side_effects: list[str]
 
 
 class Envelope[T: BaseModel](BaseModel):

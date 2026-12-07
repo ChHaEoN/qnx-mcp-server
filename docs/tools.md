@@ -1,8 +1,9 @@
 # Tool reference
 
 Every tool runs only fixed commands that the server builds. A client never
-sends a shell string, a flag or a path to run. The only value that reaches a
-target command line is a process ID, checked as an integer. Every call is
+sends a shell string, a flag or a path to run. The only client values that reach
+a target command line are integers (a process ID, and for the control tier a
+thread ID, priority or run mask) and members of fixed lists. Every call is
 audited, every result uses the same envelope (`target_id`, `observed_at`,
 `status`, `warnings`, `truncated`), and target text is returned as data.
 
@@ -39,6 +40,71 @@ and fewer details of others. Results say so in `visibility` or `warnings`.
 
 No tool sets a breakpoint, steps, attaches a debugger to a live process, or
 writes memory or registers.
+
+## Control tier: opt-in, changes the target
+
+These four tools exist only for a target whose profile sets
+`control.enabled: true`. On any other bound target they return
+`disabled_on_target`, and a server with no such target does not list them.
+Their MCP annotations say `readOnlyHint: false`; `signal_process` and
+`run_action` also say `destructiveHint: true`, because they can end or stop a
+process.
+
+A tool that acts on a process first runs `pidin -p PID -v -F ...` and refuses
+with `process_not_allowed` unless the executable's base name is in
+`control.processes`. The lookup runs on every call, right before the command,
+so a PID that now belongs to another program is refused. A PID can still be
+reused between that lookup and the command; keep the list short.
+
+| Tool | Runs on the target | Result |
+| --- | --- | --- |
+| `set_thread_priority` | `slay -f -m pid [-T TID] -P PRIO[f\|r\|o] PID` | Each thread's priority and policy before and after, read with `pidin`, and `applied`. Priority 1-63; policy `fifo`, `rr` or `other`, or unchanged. |
+| `set_thread_runmask` | `slay -f -m pid [-T TID] -R 0xMASK PID`, then `pidin -p PID -F "%a\|%b\|%i\|%n"` | The run masks `pidin` shows, and `applied`, which is null when the account cannot read them. |
+| `signal_process` | `kill -SIG PID` (the target shell's builtin) | Whether the process still exists and its thread states. Signals: TERM, KILL, INT, HUP, USR1, USR2, STOP, CONT. After TERM, KILL, INT or HUP the process is checked a few times. |
+| `run_action` | One command from `control.actions`, exactly as the profile writes it | Exit status and bounded output, or the PID of a background command. The client only names the action. |
+
+`-m pid` makes slay match the PID only, never a process name. Every control
+result carries `side_effects`. The audit log records each control command with
+its PID, thread ID, priority and run mask as numbers; the signal, policy and
+action name are recorded as SHA-256 digests, like every string argument.
+
+```yaml
+control:
+  enabled: false                # true advertises the four tools for this target
+  processes: [diag_svc, cluster_display]    # executable base names it may act on
+  actions:                      # owner-written commands; run_action names one
+    restart_cockpit:
+      argv: [./cockpit_launch, --starve-fixed]
+      cwd: /data/home/qnxuser/app       # optional; absolute, not /dev or /proc
+      detach: true              # start in the background and return its PID
+utilities:
+  slay: /system/bin/slay
+```
+
+### What the lab guest allowed the non-root account
+
+Checked as `qnxuser` on the x86_64 QEMU guest, on processes the check started:
+
+- `kill` works on the account's own processes. STOP shows the threads as
+  STOPPED until CONT; a thread blocked in a kernel call keeps its blocked state
+  in `pidin` while stopped. Signalling pid 1 or a root process is refused.
+- `slay` finds no process for this account, by PID or by name
+  (`slay -p PID` prints `Unable to find process`). With `-P`, `-R`, `-h` or `-u`
+  it prints nothing and still exits 0, and nothing changes. The guest's
+  `/proc/PID/as` files are mode `0000`, also for the account's own processes,
+  which is the likely cause. `set_thread_priority` therefore reports
+  `applied: false` there, and priority above the account's limit could not be
+  tested. A root account, or an account granted the needed abilities, was not
+  tried.
+- `pidin` prints an empty run-mask column (`%i`) for this account, so
+  `set_thread_runmask` reports `applied: null` there.
+- `tracelogger` is refused (`tracelog_start: Operation not permitted`), so no
+  tool uses it.
+- `pdebug` starts as the account, but it cannot attach to or start a process:
+  `open of /proc/PID/as failed: Operation not permitted`, for the account's own
+  processes too. No live-debugging tool (attach, breakpoints, stepping) is
+  shipped. `pdebug` has no option to choose the address it listens on; with a
+  TCP port it listens on every interface.
 
 ## Profile fields
 

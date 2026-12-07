@@ -1,4 +1,5 @@
-"""Small read-only SSH/SFTP boundary, replaceable by a synthetic backend in tests."""
+"""Small SSH/SFTP boundary, replaceable by a synthetic backend in tests. Read-only, except the
+snapshot command and the control commands that a target profile enables."""
 
 import asyncio
 import shlex
@@ -20,6 +21,8 @@ PIDIN_FORMAT = "%a|%b|%p|%J|%80B|%n"
 TIMES_FORMAT = "%a|%b|%p|%J|%z|%l|%n"
 MEMORY_FORMAT = "%a|%b|%c|%d|%m|%n"
 ARGS_FORMAT = "%a|%A"
+# Per-thread run mask and inherit mask (%i); empty for a non-root account on the lab guest.
+RUNMASK_FORMAT = "%a|%b|%i|%n"
 STREAM_LIMIT = 256 * 1024
 LOG_LIMIT = 1024 * 1024
 
@@ -45,8 +48,46 @@ class Command(StrEnum):
     PROCESS_MAPS = "pidin_pid_mem"
     # Opt-in only (allow_snapshots): writes one core file into the profile's snapshot_dir.
     SNAPSHOT = "dumper_snapshot"
+    PROCESS_RUNMASK = "pidin_pid_rmasks"
+    # Control tier only (control.enabled). Each takes a PID plus validated integers or a
+    # member of a fixed enum; run_action takes the name of an owner-written profile action.
+    SET_PRIORITY = "slay_priority"
+    SET_RUNMASK = "slay_runmask"
+    SIGNAL = "kill_signal"
+    ACTION = "profile_action"
 
 
+class Signal(StrEnum):
+    TERM = "TERM"
+    KILL = "KILL"
+    INT = "INT"
+    HUP = "HUP"
+    USR1 = "USR1"
+    USR2 = "USR2"
+    STOP = "STOP"
+    CONT = "CONT"
+
+
+POLICY_LETTERS = {"fifo": "f", "rr": "r", "other": "o"}
+MAX_TID = 2**31 - 1
+MAX_RUNMASK = 2**32 - 1
+
+
+@dataclass(frozen=True)
+class Control:
+    """The validated values a control command may carry; no free text."""
+
+    tid: int | None = None
+    priority: int | None = None
+    policy: Literal["fifo", "rr", "other"] | None = None
+    runmask: int | None = None
+    signal: Signal | None = None
+    action: str | None = None
+
+
+CONTROL_COMMANDS = frozenset(
+    {Command.SET_PRIORITY, Command.SET_RUNMASK, Command.SIGNAL, Command.ACTION}
+)
 PID_COMMANDS = frozenset(
     {
         Command.PROCESS_THREADS,
@@ -54,18 +95,69 @@ PID_COMMANDS = frozenset(
         Command.PROCESS_FDS,
         Command.PROCESS_REGS,
         Command.PROCESS_MAPS,
+        Command.PROCESS_RUNMASK,
         Command.SNAPSHOT,
+        Command.SET_PRIORITY,
+        Command.SET_RUNMASK,
+        Command.SIGNAL,
     }
 )
 MAX_PID = 2**31 - 1
 
 
-def command_line(profile: TargetProfile, command: Command, pid: int | None = None) -> str:
-    """The fixed argv for `command`. A PID command takes one validated integer and no text."""
+def bounded(value: object, low: int, high: int, what: str) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ToolFailure("invalid_arguments", f"{what} must be an integer in {low}..{high}")
+    return value
+
+
+def control_line(profile: TargetProfile, command: Command, pid: int | None, c: Control) -> str:
+    """The control tier's command lines: integers and enum members only, or a profile action."""
+    if not profile.control.enabled:
+        raise ToolFailure("disabled_on_target", "This target's profile does not enable control")
+    if command is Command.ACTION:
+        action = profile.control.actions.get(c.action or "")
+        if action is None:
+            raise ToolFailure("unknown_action", "This target's profile defines no such action")
+        run = shlex.join(action.argv)
+        if action.detach:
+            run = f"({run} </dev/null >/dev/null 2>&1 & echo $!)"
+        return f"cd {shlex.quote(action.cwd)} && {run}" if action.cwd else run
+    assert pid is not None
+    if command is Command.SIGNAL:
+        if not isinstance(c.signal, Signal):
+            raise ToolFailure("invalid_arguments", "signal must be one of the listed names")
+        # The target shell's kill builtin; the lab guest ships no kill binary.
+        return "LC_ALL=C " + shlex.join(("kill", f"-{c.signal.value}", str(pid)))
+    # -m pid: slay matches the PID only, never a process name.
+    argv: list[str] = [profile.utilities.slay, "-f", "-m", "pid"]
+    if c.tid is not None:
+        argv += ["-T", str(bounded(c.tid, 1, MAX_TID, "tid"))]
+    if command is Command.SET_PRIORITY:
+        priority = bounded(c.priority, 1, 63, "priority")
+        letter = POLICY_LETTERS[c.policy] if c.policy is not None else ""
+        argv += ["-P", f"{priority}{letter}"]
+    else:
+        argv += ["-R", f"0x{bounded(c.runmask, 1, MAX_RUNMASK, 'runmask'):x}"]
+    return "LC_ALL=C " + shlex.join((*argv, str(pid)))
+
+
+def command_line(
+    profile: TargetProfile,
+    command: Command,
+    pid: int | None = None,
+    control: Control | None = None,
+) -> str:
+    """The fixed argv for `command`. A PID command takes one validated integer and no text;
+    a control command adds only the validated values in `control`."""
     if (command in PID_COMMANDS) != (pid is not None):
         raise ToolFailure("internal_error", "Command and PID argument do not match")
+    if (command in CONTROL_COMMANDS) != (control is not None):
+        raise ToolFailure("internal_error", "Command and control arguments do not match")
     if pid is not None and (type(pid) is not int or not 1 <= pid <= MAX_PID):
         raise ToolFailure("invalid_arguments", "PID must be a positive integer")
+    if control is not None:
+        return control_line(profile, command, pid, control)
     u = profile.utilities
     target = ("-p", str(pid)) if pid is not None else ()
     if command is Command.SNAPSHOT:
@@ -93,6 +185,7 @@ def command_line(profile: TargetProfile, command: Command, pid: int | None = Non
             Command.PROCESS_FDS: (u.pidin, *target, "fds"),
             Command.PROCESS_REGS: (u.pidin, *target, "regs"),
             Command.PROCESS_MAPS: (u.pidin, *target, "mem"),
+            Command.PROCESS_RUNMASK: (u.pidin, *target, "-F", RUNMASK_FORMAT),
         }[command]
     return "LC_ALL=C " + shlex.join(argv)
 
@@ -122,7 +215,9 @@ class Files(Protocol):
 class Session(Protocol):
     @property
     def fingerprint(self) -> str: ...
-    async def run(self, command: Command, pid: int | None = None) -> CommandResult: ...
+    async def run(
+        self, command: Command, pid: int | None = None, control: Control | None = None
+    ) -> CommandResult: ...
     def files(self) -> AbstractAsyncContextManager[Files]: ...
 
 
@@ -186,10 +281,12 @@ class AsyncSession:
             raise ToolFailure("host_key_mismatch", "No SSH server host key was verified")
         return key.get_fingerprint("sha256")
 
-    async def run(self, command: Command, pid: int | None = None) -> CommandResult:
+    async def run(
+        self, command: Command, pid: int | None = None, control: Control | None = None
+    ) -> CommandResult:
         limit = LOG_LIMIT if command in (Command.LOG, Command.MEMORY) else STREAM_LIMIT
         async with self.connection.create_process(
-            command_line(self.profile, command, pid), encoding=None, request_pty=False
+            command_line(self.profile, command, pid, control), encoding=None, request_pty=False
         ) as proc:
             proc.stdin.write_eof()
 

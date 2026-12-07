@@ -128,3 +128,8 @@ GDB = (
     "#0  MsgSendv () at /builds/lib/c/MsgSendv.S:11\n"
     "#1  0x00000020000049aa in ?? () from /symbols/libc.so.6\n"
 )
+
+# `pidin -p 701 -F "%a|%b|%i|%n"` as a non-root account sees it: the mask column is empty.
+RUNMASK_701 = (
+    "     pid|tid||name\n     701|  1||/data/demo/client\n     701|  2||/data/demo/client\n"
+)

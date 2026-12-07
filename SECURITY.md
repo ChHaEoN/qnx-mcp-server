@@ -22,9 +22,11 @@ command flags. Filter arguments are applied on the host.
   is not atomic: symlink and replacement races remain possible. Keep roots
   narrow and free of untrusted concurrent writers and secrets, including files
   whose names alone are sensitive.
-- **Commands:** each tool runs fixed argv built by the server. A process ID is
-  the only client value placed on a target command line, validated as an
-  integer. Linux targets refuse every QNX tool before connecting.
+- **Commands:** each tool runs fixed argv built by the server. The only client
+  values placed on a target command line are integers (a process ID; for the
+  control tier also a thread ID, priority or run mask), each range-checked, and
+  members of fixed lists (signal, scheduling policy). Linux targets refuse
+  every QNX tool before connecting.
 - **Host tools:** `thread_locations`, `analyze_core` and `snapshot_backtrace`
   run the owner-configured `addr2line` or gdb without a shell, with a minimal
   environment and a fixed command list. gdb reads a core copied from the
@@ -42,9 +44,33 @@ command flags. Filter arguments are applied on the host.
   Audit failure disables reads. There is no rotation; monitor file growth.
   Use a private directory on the Linux filesystem.
 
+- **Control tier:** off unless a target profile sets `control.enabled`; the
+  tools are not listed for a server with no such target, and other targets
+  refuse them with `disabled_on_target`. `set_thread_priority`,
+  `set_thread_runmask` and `signal_process` act only on a process whose
+  executable base name is in `control.processes`, looked up with `pidin` on
+  every call right before the command. A PID reused between that lookup and the
+  command is not detected. Their command lines carry only integers and members
+  of fixed lists. `run_action` runs a command the owner wrote in the profile,
+  exactly as written; the client only names it, so the owner is responsible for
+  what each action does. Annotations say `readOnlyHint: false`, and
+  `destructiveHint: true` for `signal_process` and `run_action`.
+- **Control side effects:** a lower priority or a narrow run mask can starve
+  the process; SIGSTOP holds it, and the threads that wait on it, until
+  SIGCONT; TERM, KILL, INT and HUP can end it; an action can do anything its
+  command does. Changes last until the process changes them back or ends. Each
+  result lists its side effects and reads back what the account can see;
+  `applied: false` or `null` means the change was not confirmed.
+- **Live debugging:** not shipped. On the validated guest the non-root
+  account's `pdebug` could not attach to or start any process. `pdebug` also
+  has no option to choose its listen address: with a TCP port it listens on
+  every interface of the target, unauthenticated, while it runs. A future
+  debugger tier would have to start it only for the length of a session and
+  reach it through an SSH forward.
+
 This server is not an OS sandbox. It does not constrain an agent with
 independent shell or SSH access, a hostile target administrator, or a
-compromised host. The MCP server exposes no mutation option beyond the opt-in
-snapshot core file. Future mutation
+compromised host. Without the opt-in snapshot core file and control tier, the
+MCP server exposes no mutation. Future mutation
 previews and confirmation are deferred; SQLite approvals, expiry, single-use
 grants and a separate terminal approver are planned hardening, not shipped.

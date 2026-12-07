@@ -71,8 +71,20 @@ and big-endian targets are not.
 | `analyze_core` | Per-thread backtraces from a core file, read by host gdb. Needs gdb in the profile. |
 | `snapshot_backtrace` | Off by default. Pauses one process to take a core, then backtraces it. Leaves the core file on the target. |
 
+The control tier changes the target. It is off unless a target profile enables it.
+It acts only on processes the profile lists.
+
+| Tool | What it does |
+| --- | --- |
+| `set_thread_priority` | Sets a thread's priority and policy with `slay`, then reads them back. |
+| `set_thread_runmask` | Sets a thread's CPU run mask with `slay`, and reads it back where the account can. |
+| `signal_process` | Sends one signal from a fixed list, such as STOP or TERM. Says whether the process still exists. |
+| `run_action` | Runs one command the profile defines, such as a service restart. |
+
 [Tool reference](docs/tools.md) lists the exact target commands, the profile
-fields for symbols and snapshots, and what the validated guest did not allow.
+fields for symbols, snapshots and control, and what the validated guest did not
+allow. On that guest the non-root account could signal its own processes, but
+`slay` changed nothing.
 
 Every successful response includes a target ID, observation time, status,
 warnings and a truncation flag. `partial` means some evidence is unavailable or
@@ -114,9 +126,10 @@ script; no demo video is bundled. <!-- TODO: replace with the video link once th
 ## Safety
 
 The server binds one trusted profile at startup. It accepts no arbitrary host,
-shell command, target write, execution, delete or cloud action. The one exception
-is `snapshot_backtrace`, which the profile must enable: it pauses the process
-and writes a core file on the target. It verifies SSH
+shell command, target write, execution, delete or cloud action. Two exceptions
+must be enabled in the profile. `snapshot_backtrace` pauses the process and
+writes a core file on the target. The control tier changes priorities, run masks
+and process state, and runs commands the profile itself defines. It verifies SSH
 host keys, uses a non-root account, bounds reads, checks path components and
 writes a private audit log. Configure the client to ask before every call:
 Claude Desktop needs **Manual** permission mode and VS Code needs the workspace

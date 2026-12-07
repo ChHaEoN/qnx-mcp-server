@@ -27,6 +27,8 @@ class UtilityPaths(BaseModel):
     mount: str = "/proc/boot/mount"
     df: str = "/system/bin/df"
     dumper: str = "/system/bin/dumper"
+    # Control tier only (control.enabled); kill is the target shell's builtin.
+    slay: str = "/system/bin/slay"
 
     @field_validator("*")
     @classmethod
@@ -70,6 +72,50 @@ def target_dir(value: str) -> str:
     return str(path)
 
 
+# A process basename as pidin prints it: no path, no spaces, no shell characters.
+ProcessBasename = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$")]
+ActionName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")]
+ActionWord = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]*$")]
+
+
+class ControlAction(BaseModel):
+    """One owner-written target command. It runs exactly as written; no client text joins it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    argv: Annotated[tuple[ActionWord, ...], Field(min_length=1, max_length=32)]
+    # The directory it runs in; default: the account's login directory.
+    cwd: str | None = None
+    # Start it in the background and return its PID instead of waiting for it to end.
+    detach: bool = False
+
+    @field_validator("argv", mode="before")
+    @classmethod
+    def argv_from_yaml(cls, value: object) -> object:
+        return tuple(value) if isinstance(value, list) else value
+
+    @field_validator("cwd")
+    @classmethod
+    def valid_cwd(cls, value: str | None) -> str | None:
+        return None if value is None else target_dir(value)
+
+
+class ControlConfig(BaseModel):
+    """The opt-in control tier: tools that change the target. Off unless enabled here."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    enabled: bool = False
+    # Executable basenames whose processes the control tools may act on; nothing else.
+    processes: Annotated[tuple[ProcessBasename, ...], Field(max_length=64)] = ()
+    actions: Annotated[dict[ActionName, ControlAction], Field(max_length=32)] = Field(
+        default_factory=dict
+    )
+
+    @field_validator("processes", mode="before")
+    @classmethod
+    def processes_from_yaml(cls, value: object) -> object:
+        return tuple(value) if isinstance(value, list) else value
+
+
 class TargetProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     target_id: str = Field(default="qemu", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
@@ -92,6 +138,7 @@ class TargetProfile(BaseModel):
     # process into snapshot_dir, which must lie inside a read root so SFTP can fetch it.
     allow_snapshots: bool = False
     snapshot_dir: str | None = None
+    control: ControlConfig = Field(default_factory=ControlConfig)
 
     @field_validator("dump_dir", "snapshot_dir")
     @classmethod

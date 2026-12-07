@@ -1,10 +1,11 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 
 import asyncssh
 
-from qnx_mcp.transport import Command, CommandResult, Entry
+from qnx_mcp.config import TargetProfile
+from qnx_mcp.transport import Command, CommandResult, Control, Entry, command_line
 
 from . import synthetic_reports as sr
 
@@ -114,6 +115,7 @@ class FakeBackend:
             Command.PROCESS_FDS: sr.FDS_701,
             Command.PROCESS_REGS: sr.REGS_701,
             Command.PROCESS_MAPS: sr.MAPS_701,
+            Command.PROCESS_RUNMASK: sr.RUNMASK_701,
         }
         # A second reading of a command returns this instead, when set.
         self.second: dict[Command, CommandResult] = {
@@ -124,6 +126,12 @@ class FakeBackend:
         self.commands: list[Command] = []
         self.connections = 0
         self.connect_error: Exception | None = None
+        # Control commands: the line a real session would send (with `profile` set), what ran,
+        # and their result.
+        self.profile: TargetProfile | None = None
+        self.lines: list[str] = []
+        self.controls: list[tuple[Command, int | None, Control]] = []
+        self.on_control: Callable[[Command, int | None, Control], CommandResult] | None = None
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator["FakeBackend"]:
@@ -132,10 +140,21 @@ class FakeBackend:
             raise self.connect_error
         yield self
 
-    async def run(self, command: Command, pid: int | None = None) -> CommandResult:
+    async def run(
+        self, command: Command, pid: int | None = None, control: Control | None = None
+    ) -> CommandResult:
         repeat = command in self.commands
         self.commands.append(command)
         self.pids.append(pid)
+        # The real session builds every line the same way, so its refusals apply here too.
+        line = command_line(self.profile, command, pid, control) if self.profile else None
+        if control is not None:
+            if line is not None:
+                self.lines.append(line)
+            self.controls.append((command, pid, control))
+            if self.on_control is not None:
+                return self.on_control(command, pid, control)
+            return CommandResult("")
         if command in self.pid_results:
             if pid == 701:
                 return CommandResult(self.pid_results[command])
