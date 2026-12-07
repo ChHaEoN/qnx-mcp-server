@@ -82,7 +82,7 @@ async def test_two_snapshots_compare_by_evidence_not_by_state(lab):
         compared = await client.call_tool("compare_snapshots", {"snapshot_ids": ids})
         backwards = await client.call_tool("compare_snapshots", {"snapshot_ids": ids[::-1]})
         unknown = await client.call_tool(
-            "compare_snapshots", {"snapshot_ids": [ids[0], "snap-00000000"]}
+            "compare_snapshots", {"snapshot_ids": [ids[0], "snapshot-00000000"]}
         )
     snap = data(first)
     assert [p["pid"] for p in snap["processes"]] == [1001, 1002]

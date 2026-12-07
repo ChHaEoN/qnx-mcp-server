@@ -594,7 +594,7 @@ class ActionData(BaseModel):
 
 # Investigation tools: snapshots, comparisons, the wait-for graph, events and artifacts.
 
-SnapshotId = Annotated[str, Field(pattern=r"^snap-[0-9a-f]{8}$")]
+SnapshotId = Annotated[str, Field(pattern=r"^snapshot-[0-9a-f]{8}$")]
 Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9 ._:+-]{0,63}$")]
 BufferSet = Annotated[str, Field(min_length=1, max_length=128)]
 

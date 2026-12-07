@@ -143,7 +143,7 @@ async def capture_snapshot(
         )
     warnings.extend(f"{n} {note}" for note, n in sorted(notes.items()))
     snapshot = Snapshot(
-        id="snap-" + new_id(),
+        id="snapshot-" + new_id(),
         target_id=profile.target_id,
         label=args.label,
         taken_at=taken_at,
