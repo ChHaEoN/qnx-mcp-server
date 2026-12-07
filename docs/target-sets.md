@@ -13,7 +13,9 @@ reached through the host and a Linux guest was also checked once on an AWS
 Graviton bare-metal instance: the four tools passed on the host and on the guest
 through the jump route. In a second run there, the four tools refused the Linux
 guest with `unsupported_on_target` and the audit log showed no connection for
-that run, while the QNX guest in the same set still answered.
+that run, while the QNX guest in the same set still answered. That run predates the
+Linux adapter, which now runs ten tools on such a target; the adapter was
+checked on a local container, not on that guest.
 
 ## File layout
 
@@ -42,9 +44,9 @@ thread IDs and channel IDs belong to that target alone. The same PID on the
 host and in a guest are different processes, and a hypervisor host's view of a
 guest's `qvm` process says nothing about the guest's own threads.
 
-A profile with `os: linux` binds a Linux partition so the assistant knows it
-exists. Every QNX tool refuses it with `unsupported_on_target` before any
-connection is made.
+A profile with `os: linux` binds a Linux partition. The tools with a Linux
+adapter run there ([Linux targets](tools.md#linux-targets)); every QNX-only
+tool refuses it with `unsupported_on_target` before any connection is made.
 
 ## Launch
 
@@ -54,4 +56,5 @@ connection is made.
 
 `scripts/manual_target_check.py` takes `--target-set` with `--target NAME` to
 check one bound target at a time. Add `--expect-refused` for an `os: linux`
-target: it expects all four tools to be refused and no connection to be opened.
+target: it expects four QNX-only tools to be refused and no connection to be
+opened.

@@ -25,8 +25,10 @@ command flags. Filter arguments are applied on the host.
 - **Commands:** each tool runs fixed argv built by the server. The only client
   values placed on a target command line are integers (a process ID; for the
   control tier also a thread ID, priority or run mask), each range-checked, and
-  members of fixed lists (signal, scheduling policy). Linux targets refuse
-  every QNX tool before connecting.
+  members of fixed lists (signal, scheduling policy). On a Linux target the
+  only commands are `uname -srm` and `journalctl -o json` with fixed arguments;
+  everything else is read from `/proc` and `/sys` over SFTP, process
+  environments never. QNX-only tools refuse a Linux target before connecting.
 - **Host tools:** `thread_locations`, `analyze_core` and `snapshot_backtrace`
   run the owner-configured `addr2line` or gdb without a shell, with a minimal
   environment and a fixed command list. gdb reads a core copied from the

@@ -154,6 +154,62 @@ Checked as `qnxuser` on the x86_64 QEMU guest, on processes the check started:
   shipped. `pdebug` has no option to choose the address it listens on; with a
   TCP port it listens on every interface.
 
+## Linux targets
+
+A profile with `os: linux` uses the same SSH/SFTP transport, account rules,
+`read_roots`, audit log and output caps. Ten tools run there; every other tool
+is refused with `unsupported_on_target` before any connection is made. Only two
+commands run on the target, with fixed arguments: `uname -srm` and
+`journalctl -o json --no-pager -q -r -n 5000 --output-fields=...`. Everything
+else is read over SFTP and parsed on the host. Process environments are never
+read, and `read_file` still refuses `/proc` and `/dev`.
+
+| Tool | Reads | What it cannot see |
+| --- | --- | --- |
+| `system_info` | `uname -srm`; `/proc/cpuinfo`, `/proc/meminfo`; SFTP `lstat` of `uname` and `journalctl` | `os` is `Linux`. Free memory is `MemAvailable`, exact in kB. |
+| `list_processes` | `/proc`, then each `/proc/PID/task/TID/stat` and `wchan` | The executable is the kernel's task name (`comm`, at most 15 characters). Processes hidden by `hidepid` or another PID namespace are not listed. |
+| `process_detail` | The above for one PID; `/proc/PID/cmdline`; `readlink` of each `/proc/PID/fd/N` (up to 512) | Another user's descriptors (`permission_denied`). Sockets and pipes show only `socket:[inode]` or `pipe:[inode]`; no peer. |
+| `network_status` | `/proc/net/{dev,route,ipv6_route,fib_trie,if_inet6,tcp,tcp6,udp,udp6,unix}`; `/sys/class/net/NAME/{flags,mtu,operstate,address}` | Owning processes of sockets. An IPv4 address is attributed to the interface of the longest on-link route that holds it, because `/proc` names no interface for one. |
+| `read_file` | SFTP under `read_roots`, as on QNX | `/proc` and `/dev`. |
+| `read_system_log`, `query_events` | `journalctl`, newest 5000 entries; filters run on the host | Entries the account may not read: without the `systemd-journal` or `adm` group, the system journal (`permission_denied`). No `journalctl` or no journal files gives a `missing` entry with `unsupported_on_target`, not an error. |
+| `capture_snapshot` | One `/proc` task read and one `journalctl` read | CPU time is `utime + stime` at 100 ticks per second (USER_HZ; the target's value cannot be read over SFTP). |
+| `compare_snapshots` | Nothing; works on stored snapshots | As on QNX. |
+| `analyze_waits` | A stored snapshot or a fresh `/proc` read | See below. |
+
+Mappings onto the shared schemas:
+
+- A thread's `state` is the Linux letter (`R`, `S`, `D`, `T`, `t`, `Z`, `I`).
+  `blocked_on.raw` is its `wchan`, the kernel function it sleeps in, with
+  `kind: other`; `availability` is `unknown` where the kernel prints `0`
+  (threads this account may not trace, or not asleep). `priority` is the
+  kernel's priority field (20 + nice for normal threads, negative for
+  real-time), and `policy` is `other`, `fifo`, `rr`, `batch`, `idle` or
+  `deadline`.
+- Logs: `buffer_set` is `SYSLOG_IDENTIFIER` (else `_COMM`), `buffer` is
+  `_SYSTEMD_UNIT`, `severity` is the syslog `PRIORITY` (0-7), `pid` is `_PID`
+  and `tid` is `TID` or 0. journald has no numeric message code, so `code` is
+  always 0, and log tallies in snapshots count entries per identifier.
+- `process_detail` descriptors have `side_channel: false` and no `server_pid`;
+  `server` and `raw` hold the link text.
+
+Waits: Linux reports no IPC peer. The only waits `analyze_waits` starts from
+are futex waits (`S` with `wchan` `futex_*`) and uninterruptible waits (`D`).
+A futex wait may be a mutex, a condition variable or a thread join, and the
+kernel does not name its holder, so each other thread of the process becomes a
+`possible` edge and the chain stops with `mutex_owner_not_reported`. A futex
+shared between processes is not followed. A `D` wait ends its chain with the
+kernel function and no edge. No edge is `observed` and no cycle is reported.
+`list_processes` gives the same futex edges in `wait_analysis`, and with
+`samples` a thread in `S` or `D` whose `wchan` held in every reading is a
+stable wait.
+
+Checked on a throwaway Debian container with a non-root account in the
+`systemd-journal` group: all ten tools answered, a thread blocked on a held
+lock showed as a futex wait with `possible` edges to its siblings, another
+user's descriptors came back as `permission_denied`, and QNX-only tools were
+refused. Before the journal files were made readable by that group,
+`read_system_log` returned a `missing` entry instead of failing.
+
 ## Profile fields
 
 ```yaml
@@ -169,6 +225,7 @@ allow_snapshots: false          # true also needs snapshot_dir and symbols.gdb
 snapshot_dir: /data/home/qnxuser/app/cores   # must lie inside a read root
 utilities:                      # add ifconfig, netstat, mount, df, dumper paths if they differ
   dumper: /system/bin/dumper
+  # os: linux profiles start from uname: /usr/bin/uname and journalctl: /usr/bin/journalctl
 ```
 
 Host tools run without a shell, with a minimal environment (`PATH`, `LC_ALL`,

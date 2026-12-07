@@ -1,5 +1,5 @@
-# Placeholder values. A Linux target is bound so the assistant knows the partition exists;
-# the four QNX tools refuse it with unsupported_on_target.
+# Placeholder values. A Linux target runs the tools that have a Linux adapter (see
+# docs/tools.md#linux-targets); every QNX-only tool refuses it with unsupported_on_target.
 target_id: linux-guest
 os: linux
 host: 198.51.100.3

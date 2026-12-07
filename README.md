@@ -86,6 +86,12 @@ To follow a problem over time:
 Large results are kept as `runtimelens://` resources to read page by page.
 `missing` says what a result could not see and why.
 
+A Linux target (`os: linux` in its profile) runs `system_info`, `list_processes`,
+`process_detail`, `network_status`, `read_file`, `read_system_log`, `query_events`,
+`capture_snapshot`, `compare_snapshots` and `analyze_waits`, read from `/proc`, `/sys`
+and journald. Linux names no IPC peer, so its wait edges are at most possible. Other
+tools refuse a Linux target. See [Linux targets](docs/tools.md#linux-targets).
+
 The control tier changes the target. It is off unless a target profile enables it.
 It acts only on processes the profile lists.
 
