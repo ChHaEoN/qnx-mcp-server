@@ -38,6 +38,7 @@ from .schemas import (
     Memory,
     MemoryArgs,
     MemoryData,
+    Missing,
     MountArgs,
     MountData,
     NetworkArgs,
@@ -49,7 +50,16 @@ from .schemas import (
     ThreadCpu,
     ThreadRef,
 )
-from .tools import _PERMISSION, Record, command_warnings, query, result_for
+from .tools import (
+    _PERMISSION,
+    Record,
+    command_warnings,
+    failure_gap,
+    output_cut,
+    permission_gap,
+    query,
+    result_for,
+)
 from .transport import Command, CommandResult, Session
 
 DIRECTORY_SCAN_LIMIT = 2000
@@ -137,14 +147,22 @@ async def cpu_usage(
         for t in threads
         if t.state.removesuffix("?") == "READY" and t.percent_of_one_cpu < 1.0
     ]
+    missing = permission_gap(second, "threads of processes this account may not inspect")
+    missing += output_cut(first, "first pidin reading") + output_cut(second, "second reading")
     if args.pid is not None and not threads:
         warnings.append("No visible thread of this PID was present in both readings")
+        missing.append(
+            Missing(reason="not_found", scope="threads of this PID present in both readings")
+        )
+    if cpus is None:
+        missing.append(Missing(reason="unsupported_on_target", scope="CPU count from pidin info"))
     warnings.append(
         "Only threads visible to the SSH account are included; CPU time has 1 ms resolution"
     )
     capped = len(processes) > args.limit or len(threads) > args.limit
     if capped:
         warnings.append("Top-N limit applied; raise limit or filter by pid for more")
+        missing.append(Missing(reason="truncated", scope="processes and threads beyond limit"))
     return result_for(
         profile,
         CpuData(
@@ -158,6 +176,7 @@ async def cpu_usage(
         ),
         warnings,
         first.truncated or second.truncated or capped,
+        missing,
     )
 
 
@@ -190,7 +209,16 @@ async def memory_usage(
         return parts[args.sort] or 0
 
     processes.sort(key=lambda p: (-key(p), p.pid))
+    missing = permission_gap(raw, "processes this account may not inspect")
+    missing += output_cut(raw, "pidin memory table")
+    if args.pid is not None and not processes:
+        missing.append(
+            Missing(reason="not_found", scope="an account-visible process with this PID")
+        )
     if system.total_bytes is None:
+        missing.append(
+            Missing(reason="unsupported_on_target", scope="system memory from pidin info")
+        )
         warnings.append("System free/total memory was unavailable from pidin info")
     warnings.append(
         "Sizes are pidin's per-process code, data and stack figures, rounded to K or M; shared "
@@ -199,6 +227,7 @@ async def memory_usage(
     capped = len(processes) > args.limit
     if capped:
         warnings.append("Top-N limit applied; raise limit or filter by pid for more")
+        missing.append(Missing(reason="truncated", scope="processes beyond limit"))
     return result_for(
         profile,
         MemoryData(
@@ -209,6 +238,7 @@ async def memory_usage(
         ),
         warnings,
         raw.truncated or capped,
+        missing,
     )
 
 
@@ -236,8 +266,20 @@ async def process_detail(
         + command_warnings(raw_fds)
         + note_warnings(notes)
     )
+    missing = [
+        Missing(
+            reason="permission_denied",
+            scope="channels and timers: pidin lists none without read access to "
+            "/proc/PID/as, which the validated non-root account lacks even for its own "
+            "processes; RECEIVE threads still show their channel",
+        )
+    ]
+    missing += permission_gap(raw_fds, "file descriptors")
+    for result, scope in ((raw_threads, "threads"), (raw_args, "arguments"), (raw_fds, "fds")):
+        missing += output_cut(result, scope)
     if arguments is None:
         warnings.append("Arguments were not visible for this process")
+        missing.append(Missing(reason="permission_denied", scope="arguments of this process"))
     return result_for(
         profile,
         ProcessDetailData(
@@ -254,6 +296,7 @@ async def process_detail(
         ),
         warnings,
         raw_threads.truncated or raw_args.truncated or raw_fds.truncated,
+        missing,
     )
 
 
@@ -264,15 +307,18 @@ async def network_status(
     truncated = False
     outputs: dict[Command, str] = {}
     failures: list[ToolFailure] = []
+    missing: list[Missing] = []
     for command in (Command.INTERFACES, Command.ROUTES, Command.SOCKETS):
         try:
             result = await query(session, command, record)
         except ToolFailure as exc:
             failures.append(exc)
             warnings.append(f"{command.value}: {exc.message}")
+            missing.append(failure_gap(exc, command.value))
             continue
         outputs[command] = result.stdout
         warnings.extend(command_warnings(result))
+        missing += permission_gap(result, command.value) + output_cut(result, command.value)
         truncated |= result.truncated
     if not outputs:
         raise failures[0]
@@ -293,6 +339,7 @@ async def network_status(
         ),
         warnings,
         truncated,
+        missing,
     )
 
 
@@ -311,6 +358,7 @@ async def list_core_dumps(
             profile,
             CoreDumpData(directory=directory, readable=False, files=[], total_entries=None),
             warnings,
+            missing=[Missing(reason="not_found", scope=f"the dump directory {directory}")],
         )
     except asyncssh.SFTPPermissionDenied:
         warnings.append("The dump directory is not readable by the SSH account; cores may exist")
@@ -318,6 +366,7 @@ async def list_core_dumps(
             profile,
             CoreDumpData(directory=directory, readable=False, files=[], total_entries=None),
             warnings,
+            missing=[Missing(reason="permission_denied", scope=f"core files in {directory}")],
         )
     entries = [
         CoreFile(
@@ -334,6 +383,11 @@ async def list_core_dumps(
     if more:
         warnings.append(f"More than {DIRECTORY_SCAN_LIMIT} entries; only those read are listed")
     capped = len(entries) > args.limit
+    missing = []
+    if not entries:
+        missing.append(Missing(reason="not_found", scope=f"core files in {directory}"))
+    if more or capped:
+        missing.append(Missing(reason="truncated", scope="core files beyond the limit"))
     return result_for(
         profile,
         CoreDumpData(
@@ -344,6 +398,7 @@ async def list_core_dumps(
         ),
         warnings,
         more or capped,
+        missing,
     )
 
 
@@ -355,6 +410,7 @@ async def list_mounts(
     warnings = command_warnings(mounts_raw)
     truncated = mounts_raw.truncated
     filesystems: list[FilesystemUsage] = []
+    missing = output_cut(mounts_raw, "mount")
     try:
         df = await query(session, Command.DISK, record)
         filesystems, df_notes = parse_df(df.stdout)
@@ -363,6 +419,7 @@ async def list_mounts(
         truncated |= df.truncated
     except ToolFailure as exc:
         warnings.append(f"df: {exc.message}")
+        missing.append(failure_gap(exc, "filesystem usage (df)"))
     dev: list[DirectoryEntry] | None = None
     if args.include_dev:
         record("sftp_list_dev")
@@ -376,14 +433,17 @@ async def list_mounts(
             if more:
                 warnings.append(f"/dev has more than {DEV_LIMIT} names; the list is cut")
                 truncated = True
+                missing.append(Missing(reason="truncated", scope=f"/dev names beyond {DEV_LIMIT}"))
         except (asyncssh.Error, OSError):
             warnings.append("/dev could not be listed over SFTP by this account")
+            missing.append(Missing(reason="permission_denied", scope="names under /dev"))
     warnings.extend(note_warnings(notes))
     return result_for(
         profile,
         MountData(mounts=mounts, filesystems=filesystems, dev_entries=dev),
         warnings,
         truncated,
+        missing,
     )
 
 

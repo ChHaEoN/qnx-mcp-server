@@ -592,14 +592,319 @@ class ActionData(BaseModel):
     side_effects: list[str]
 
 
+# Investigation tools: snapshots, comparisons, the wait-for graph, events and artifacts.
+
+SnapshotId = Annotated[str, Field(pattern=r"^snap-[0-9a-f]{8}$")]
+Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9 ._:+-]{0,63}$")]
+BufferSet = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class CaptureArgs(Input):
+    pids: list[Pid] | None = Field(default=None, min_length=1, max_length=32)
+    names: list[ProcessName] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=16,
+        description="Exact process basenames; every visible process with that name is taken",
+    )
+    label: Label | None = Field(default=None, description="A short note kept with the snapshot")
+
+    @model_validator(mode="after")
+    def one_selector(self) -> "CaptureArgs":
+        if self.pids is not None and self.names is not None:
+            raise ValueError("Give pids or names, not both")
+        return self
+
+
+class CompareArgs(Input):
+    snapshot_ids: list[SnapshotId] = Field(
+        min_length=2, max_length=8, description="Snapshot ids in the order they were taken"
+    )
+
+
+class WaitGraphArgs(Input):
+    snapshot_id: SnapshotId | None = Field(
+        default=None, description="Analyze a stored snapshot; default: a fresh pidin read"
+    )
+    pid: Pid | None = Field(default=None, description="Start only from this process's threads")
+    max_depth: int = Field(default=8, ge=1, le=16, description="Process hops per chain")
+
+
+Cursor = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[A-Za-z0-9_=-]+$")]
+
+
+class EventArgs(Input):
+    buffer_sets: list[BufferSet] = Field(min_length=1, max_length=16)
+    contains: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        description="Case-sensitive substring of the message; matched on the host",
+    )
+    codes: list[Annotated[int, Field(ge=0, le=2**32 - 1)]] | None = Field(
+        default=None, min_length=1, max_length=32
+    )
+    pid: Pid | None = None
+    since_epoch_ms: EpochMillis | None = None
+    until_epoch_ms: EpochMillis | None = None
+    limit: int = Field(default=100, ge=1, le=500)
+    cursor: Cursor | None = Field(default=None, description="next_cursor of the previous page")
+
+    @model_validator(mode="after")
+    def valid_window(self) -> "EventArgs":
+        if (
+            self.since_epoch_ms is not None
+            and self.until_epoch_ms is not None
+            and self.since_epoch_ms > self.until_epoch_ms
+        ):
+            raise ValueError("since_epoch_ms must not exceed until_epoch_ms")
+        return self
+
+
+class ArtifactArgs(Input):
+    path: str = Field(min_length=1, max_length=1024, description="A file inside a read root")
+    host_file: ProcessName | None = Field(
+        default=None, description="Base name of a file directly inside a symbols directory"
+    )
+
+
+class FrameVariablesArgs(Input):
+    core: CoreName
+    location: Literal["dumps", "snapshots"] = "dumps"
+    frame: int = Field(ge=0, le=63, description="Frame number as analyze_core lists it")
+    thread: int | None = Field(
+        default=None, ge=1, le=65535, description="gdb thread number from analyze_core"
+    )
+    executable: ProcessName | None = None
+
+
+class SnapshotThread(BaseModel):
+    tid: int
+    state: str
+    priority: int | None
+    policy: str | None
+    blocked: str
+    cpu_seconds: float | None
+
+
+class LogCount(BaseModel):
+    buffer_set: str
+    code: int
+    entries: int
+    last_epoch_ms: int
+
+
+class SnapshotProcess(BaseModel):
+    pid: int
+    executable: str
+    threads: list[SnapshotThread]
+    log_codes: list[LogCount]
+
+
+class CaptureData(BaseModel):
+    snapshot_id: str
+    label: str | None
+    taken_at: datetime
+    processes: list[SnapshotProcess]
+    selected: Literal["pids", "names", "all_visible"]
+    log_entries_scanned: int
+    snapshots_held: int
+    evicted: str | None = None
+    note: str = (
+        "pidin thread table, pidin thread times and slog2info are three reads made one after "
+        "the other; a state can change between them"
+    )
+
+
+class ThreadDelta(BaseModel):
+    tid: int
+    states: list[str | None]
+    state_changed: bool
+    blocked_changed: bool
+    priority_changed: bool
+    cpu_seconds_delta: float | None
+    cpu_advanced: bool | None
+
+
+class CodeDelta(BaseModel):
+    buffer_set: str
+    code: int
+    entries: list[int]
+    last_epoch_ms: list[int | None]
+    advanced: bool
+
+
+class Evidence(BaseModel):
+    kind: Literal["thread_state", "cpu_time", "log_codes"]
+    available: bool
+    advanced: bool | None
+    detail: str
+
+
+class ProcessDelta(BaseModel):
+    pid: int
+    executable: str
+    present: list[bool]
+    threads: list[ThreadDelta]
+    log_codes_advanced: list[CodeDelta]
+    log_codes_not_advanced: list[CodeDelta]
+    evidence: list[Evidence]
+    summary: str
+
+
+class CompareData(BaseModel):
+    snapshot_ids: list[str]
+    labels: list[str | None]
+    taken_at: list[datetime]
+    interval_s: float
+    processes: list[ProcessDelta]
+    note: str = (
+        "A thread state that did not change is not proof of no progress: a thread can leave and "
+        "re-enter the same state between snapshots. CPU time and log codes are the progress "
+        "evidence; each process says which of them advanced."
+    )
+
+
+class GraphEdge(BaseModel):
+    source: ThreadRef
+    relation: Literal["send", "reply", "mutex", "join"]
+    target: ThreadRef
+    basis: Basis
+    reason: str
+    channel_id: int | None = None
+
+
+class ChainStep(BaseModel):
+    pid: int
+    tid: int | None
+    executable: str
+    state: str | None
+    blocked: str = ""
+    # How this step was reached from the previous one; None for the first step.
+    via: Basis | None = None
+
+
+StopReason = Literal[
+    "end_of_waits",
+    "process_not_visible",
+    "mutex_owner_not_reported",
+    "crosses_network",
+    "depth_limit",
+    "cycle",
+    "peer_not_reported",
+]
+
+
+class Chain(BaseModel):
+    steps: list[ChainStep]
+    processes: list[str]
+    basis: Basis
+    stop: StopReason
+    stop_detail: str
+
+
+class GraphCycle(BaseModel):
+    level: Literal["process", "thread"]
+    members: list[ThreadRef]
+    basis: Basis
+    note: str
+
+
+class WaitGraphData(BaseModel):
+    source: Literal["snapshot", "fresh_read"]
+    snapshot_id: str | None
+    roots: list[ThreadRef]
+    edges: list[GraphEdge]
+    chains: list[Chain]
+    cycles: list[GraphCycle]
+    limitations: list[str]
+
+
+class EventScope(BaseModel):
+    buffer_sets: list[str]
+    buffer_sets_seen: list[str]
+    buffer_sets_not_seen: list[str]
+    filters: list[str]
+    entries_scanned: int
+    entries_matched: int
+
+
+class EventData(BaseModel):
+    clock_basis: Literal["unix_epoch"] = "unix_epoch"
+    visibility: Literal["account_limited"] = "account_limited"
+    entries: list[LogEntry]
+    searched: EventScope
+    next_cursor: str | None
+
+
+class ElfInfo(BaseModel):
+    elf_class: Literal["ELF32", "ELF64"]
+    endian: Literal["little", "big"]
+    type: str
+    machine: str
+    entry: str
+    interpreter: str | None
+    needed: list[str]
+    soname: str | None
+    build_id: str | None
+    has_symtab: bool
+    has_debug_info: bool
+
+
+class ArtifactSide(BaseModel):
+    name: str
+    size: int
+    sha256: str
+    elf: ElfInfo | None
+
+
+class ArtifactData(BaseModel):
+    target: ArtifactSide
+    host: ArtifactSide | None
+    comparison: Literal["identical", "same_build_id", "different_build", "different_bytes"] | None
+    explanation: str
+
+
+class Variable(BaseModel):
+    name: str
+    value: str
+
+
+class FrameVariablesData(BaseModel):
+    core: str
+    executable: str | None
+    symbol_file: str | None
+    thread: int | None
+    frame: int
+    frame_line: str | None
+    arguments: list[Variable] | None
+    locals: list[Variable] | None
+    # False: the stack at this frame reads as fill bytes, so stack-held values are not real.
+    stack_readable: bool | None = None
+    gdb_notes: list[str]
+
+
+class Missing(BaseModel):
+    """Evidence a result does not hold, and why. `not_found` means the scope was searched and
+    held nothing; the other reasons mean evidence may exist but was not returned."""
+
+    reason: Literal["unsupported_on_target", "permission_denied", "truncated", "not_found"]
+    scope: str
+    next_cursor: str | None = None
+    resource_uri: str | None = None
+
+
 class Envelope[T: BaseModel](BaseModel):
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     target_id: str
     observed_at: datetime
     status: Literal["ok", "partial"]
     data: T
     warnings: list[str] = Field(default_factory=list)
     truncated: bool = False
+    missing: list[Missing] = Field(default_factory=list)
+    # A runtimelens:// resource holding the full result when this one is cut.
+    resource_uri: str | None = None
 
 
 class ErrorDetail(BaseModel):

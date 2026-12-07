@@ -23,6 +23,7 @@ from .schemas import (
     LogArgs,
     LogData,
     Memory,
+    Missing,
     Process,
     ProcessArgs,
     ProcessData,
@@ -32,6 +33,7 @@ from .schemas import (
 )
 from .transport import Command, CommandResult, Files, Session
 from .waits import analyze_waits
+from .workspace import Workspace
 
 Record = Callable[..., None]
 _PERMISSION = re.compile("operation not permitted|permission denied|access denied", re.I)
@@ -56,6 +58,31 @@ def command_warnings(result: CommandResult) -> list[str]:
     if result.truncated:
         warnings.append("Target output reached its byte limit; the snapshot is incomplete")
     return warnings
+
+
+def permission_gap(result: CommandResult, scope: str) -> list[Missing]:
+    """A Missing entry when the target printed permission diagnostics for `scope`."""
+    count = len(_PERMISSION.findall(result.stderr))
+    if not count:
+        return []
+    return [Missing(reason="permission_denied", scope=f"{scope} ({count} refused by the target)")]
+
+
+def failure_gap(failure: ToolFailure, scope: str) -> Missing:
+    """What a failed optional command leaves out, by the reason it failed."""
+    reason = {
+        "permission_denied": "permission_denied",
+        "utility_unavailable": "unsupported_on_target",
+    }.get(failure.code, "unsupported_on_target")
+    return Missing(reason=reason, scope=f"{scope}: {failure.message}")  # type: ignore[arg-type]
+
+
+def output_cut(result: CommandResult, scope: str) -> list[Missing]:
+    return (
+        [Missing(reason="truncated", scope=f"{scope}: target output reached its byte limit")]
+        if result.truncated
+        else []
+    )
 
 
 async def query(
@@ -88,14 +115,22 @@ def result_for[T: BaseModel](
     data: T,
     warnings: list[str] | None = None,
     truncated: bool = False,
+    missing: list[Missing] | None = None,
+    resource_uri: str | None = None,
 ) -> Envelope[T]:
+    """The common envelope. A `not_found` entry in `missing` is a complete answer (the scope
+    was searched and held nothing), so it alone does not make the result partial."""
+    gaps = missing or []
+    partial = warnings or truncated or any(m.reason != "not_found" for m in gaps)
     return Envelope[type(data)](
         target_id=profile.target_id,
         observed_at=datetime.now(UTC),
-        status="partial" if warnings or truncated else "ok",
+        status="partial" if partial else "ok",
         data=data,
         warnings=warnings or [],
         truncated=truncated,
+        missing=gaps,
+        resource_uri=resource_uri,
     )
 
 
@@ -110,6 +145,7 @@ async def system_info(
             "unsupported_target", "QNX machine architecture does not match its profile"
         )
     warnings = command_warnings(uname) + command_warnings(processor)
+    missing: list[Missing] = []
     cpu_count = cpu_model = None
     memory = Memory()
     pidin = None
@@ -125,6 +161,7 @@ async def system_info(
     except ToolFailure as exc:
         pidin = False if exc.code == "utility_unavailable" else None
         warnings.append(exc.message)
+        missing.append(failure_gap(exc, "CPU and memory from pidin info"))
     record("sftp_probe")
     sftp = True
     utilities: dict[str, bool | None] = {}
@@ -135,6 +172,9 @@ async def system_info(
     except (asyncssh.Error, OSError):
         sftp = False
         warnings.append("Target SFTP subsystem is unavailable to this account")
+        missing.append(
+            Missing(reason="unsupported_on_target", scope="SFTP checks of the utility paths")
+        )
     symbols = profile.symbols
     capabilities = Capabilities(
         pidin=pidin,
@@ -158,6 +198,7 @@ async def system_info(
         ),
         warnings,
         truncated,
+        missing,
     )
 
 
@@ -187,8 +228,22 @@ async def list_processes(
         if len(included) < len(proc.threads):
             capped = True
             break
+    missing = permission_gap(raw, "threads of processes this account may not inspect")
+    missing += output_cut(raw, "pidin thread table")
     if capped:
         warnings.append("Thread limit reached; refine the filters for more detail")
+        missing.append(
+            Missing(reason="truncated", scope="threads beyond limit; raise limit or filter")
+        )
+    if not filtered and (args.pid is not None or args.name is not None):
+        missing.append(
+            Missing(
+                reason="not_found",
+                scope="account-visible processes matching "
+                + ("the pid" if args.pid is not None else "the name")
+                + (" and the name" if args.pid is not None and args.name is not None else ""),
+            )
+        )
     returned = {(proc.pid, thread.tid) for proc in filtered for thread in proc.threads}
     stable, changed, more_truncated = await later_readings(session, args, filtered, record)
     if stable is not None:
@@ -212,6 +267,7 @@ async def list_processes(
         ),
         warnings,
         raw.truncated or capped or analysis.truncated or more_truncated,
+        missing,
     )
 
 
@@ -257,15 +313,23 @@ async def later_readings(
 
 
 async def read_system_log(
-    profile: TargetProfile, session: Session, args: LogArgs, record: Record
+    profile: TargetProfile,
+    session: Session,
+    args: LogArgs,
+    record: Record,
+    *,
+    workspace: Workspace | None = None,
 ) -> Envelope[LogData]:
     raw = await query(session, Command.LOG, record)
     entries, notes = parse_logs(raw.stdout)
     warnings = command_warnings(raw) + [f"{n} {note}" for note, n in sorted(notes.items())]
     if not entries and _PERMISSION.search(raw.stderr):
         raise ToolFailure("permission_denied", "No slog2 buffers were readable to this account")
+    missing: list[Missing] = []
     if not entries:
-        warnings.append("No slog2 records were visible to this account")
+        missing.append(
+            Missing(reason="not_found", scope="slog2 records in the account-visible buffers")
+        )
     filtered = [
         e
         for e in entries
@@ -275,16 +339,47 @@ async def read_system_log(
         and (args.since_epoch_ms is None or e.epoch_ms >= args.since_epoch_ms)
         and (args.until_epoch_ms is None or e.epoch_ms <= args.until_epoch_ms)
     ]
+    if entries and not filtered:
+        missing.append(
+            Missing(
+                reason="not_found",
+                scope=f"records matching the filters among {len(entries)} visible records"
+                + (
+                    "; this buffer set was not among them"
+                    if args.buffer_set and all(e.buffer_set != args.buffer_set for e in entries)
+                    else ""
+                ),
+            )
+        )
     capped = len(filtered) > args.limit
+    resource = None
     if capped:
         warnings.append(
             "Entry limit reached; returning the latest matching entries in snapshot order"
         )
+        if workspace is not None:
+            resource = workspace.store(
+                "log",
+                profile.target_id,
+                f"{len(filtered)} matching slog2 records in snapshot order",
+                [e.model_dump(mode="json") for e in filtered],
+            )
+        missing.append(
+            Missing(
+                reason="truncated",
+                scope=f"{len(filtered) - args.limit} older matching records",
+                resource_uri=resource,
+            )
+        )
+    if raw.truncated:
+        missing.append(Missing(reason="truncated", scope="slog2info output reached its byte limit"))
     return result_for(
         profile,
         LogData(entries=filtered[-args.limit :]),
         warnings,
         raw.truncated or capped or bool(notes.get("log message segments clipped")),
+        missing,
+        resource,
     )
 
 
@@ -349,6 +444,19 @@ async def list_directory(
             f"{DIRECTORY_SCAN_LIMIT} read were sorted and listed"
         )
     eof = last_page and not more
+    missing = []
+    if not eof:
+        missing.append(
+            Missing(
+                reason="truncated",
+                scope="more directory entries"
+                if not last_page
+                else f"entries beyond the first {DIRECTORY_SCAN_LIMIT} read",
+                next_cursor=None if last_page else str(end),
+            )
+        )
+    elif not ordered:
+        missing.append(Missing(reason="not_found", scope="entries in this directory"))
     return result_for(
         profile,
         FileData(
@@ -370,6 +478,7 @@ async def list_directory(
         ),
         warnings,
         truncated=not eof,
+        missing=missing,
     )
 
 
@@ -434,4 +543,13 @@ async def read_file(
         ),
         warnings,
         truncated=not eof,
+        missing=[]
+        if eof
+        else [
+            Missing(
+                reason="truncated",
+                scope="the rest of the file; next_cursor is the next byte offset",
+                next_cursor=str(args.offset + read),
+            )
+        ],
     )

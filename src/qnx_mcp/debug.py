@@ -10,6 +10,7 @@ import asyncio
 import os
 import re
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 import asyncssh
@@ -32,12 +33,16 @@ from .schemas import (
     CoreAnalysisArgs,
     CoreAnalysisData,
     Envelope,
+    FrameVariablesArgs,
+    FrameVariablesData,
     LocationData,
+    Missing,
     SnapshotArgs,
     SnapshotData,
     ThreadBacktrace,
     ThreadLocation,
     ThreadLocationArgs,
+    Variable,
 )
 from .tools import _PERMISSION, Record, command_warnings, query, result_for
 from .transport import Command, Files, Session
@@ -166,8 +171,12 @@ async def thread_locations(
     warnings = (
         command_warnings(raw_threads) + command_warnings(raw_regs) + command_warnings(raw_maps)
     )
+    missing: list[Missing] = []
     if not regs:
         warnings.append("pidin printed no registers for this process to this account")
+        missing.append(
+            Missing(reason="permission_denied", scope="registers of this process's threads")
+        )
     by_tid = {t.tid: t for t in threads}
     located: list[ThreadLocation] = []
     wanted: dict[str, list[int]] = {}
@@ -211,6 +220,7 @@ async def thread_locations(
         LocationData(pid=pid, executable=executable or "", threads=located, symbolized=symbolized),
         warnings,
         raw_threads.truncated or raw_regs.truncated or raw_maps.truncated,
+        missing,
     )
 
 
@@ -302,7 +312,7 @@ async def run_gdb(
     executable: Path | None,
     modules: list[tuple[Path, int]],
     record: Record,
-) -> tuple[list[ThreadBacktrace], str | None, list[str]]:
+) -> tuple[list[ThreadBacktrace], str | None, list[str], list[Missing]]:
     symbols = profile.symbols
     assert symbols is not None and symbols.gdb is not None
     record("host_gdb", modules=len(modules))
@@ -313,15 +323,25 @@ async def run_gdb(
     )
     threads, notes = parse_gdb_backtraces(text)
     warnings = [f"{n} {note}" for note, n in sorted(notes.items())]
+    missing: list[Missing] = []
     if dropped := clean_frames(threads):
+        missing.append(
+            Missing(
+                reason="permission_denied",
+                scope=f"{dropped} deeper frames: the core holds no stack memory past the first "
+                "frame (a non-root dumper cannot read it)",
+            )
+        )
         warnings.append(
             f"{dropped} frames dropped: the core holds no readable stack memory past the "
             "first frame (seen with a non-root dumper)"
         )
     if not threads:
         warnings.append("gdb printed no thread backtraces for this core")
+        missing.append(Missing(reason="not_found", scope="thread backtraces in this core"))
     signal = _SIGNAL.search(text)
-    return threads, f"{signal[1]}, {signal[2].rstrip('.')}" if signal else None, warnings
+    found = f"{signal[1]}, {signal[2].rstrip('.')}" if signal else None
+    return threads, found, warnings, missing
 
 
 async def analyze_core(
@@ -338,7 +358,7 @@ async def analyze_core(
     async with session.files() as files:
         path, size, local, scratch = await copy_core(files, directory, args.core, record)
     with scratch:
-        threads, signal, warnings = await run_gdb(profile, local, binary, [], record)
+        threads, signal, warnings, missing = await run_gdb(profile, local, binary, [], record)
     if binary is None:
         warnings.append("The executable was not found in the symbols directories")
     warnings.append("The core was copied to a private host temp directory and deleted after")
@@ -353,6 +373,255 @@ async def analyze_core(
             threads=threads,
         ),
         warnings,
+        missing=missing,
+    )
+
+
+def safety_prefix(gdb: str, symbols: SymbolConfig) -> list[str]:
+    """The flags every gdb run starts with: no init files, no auto-loaded scripts, no
+    debuginfod, batch mode."""
+    return [
+        gdb,
+        "-nx",
+        "-nh",
+        "-batch",
+        "-iex",
+        "set auto-load off",
+        "-iex",
+        "set debuginfod enabled off",
+        "-iex",
+        "set solib-search-path " + ":".join(symbols.dirs),
+        "-ex",
+        "set pagination off",
+    ]
+
+
+MARKS = ("@@RL-FRAME@@", "@@RL-ARGS@@", "@@RL-LOCALS@@", "@@RL-STACK@@", "@@RL-END@@")
+VARIABLE_LIMIT = 100
+VALUE_LIMIT = 512
+_VARIABLE = re.compile(r"([A-Za-z_][A-Za-z0-9_:<>]{0,127}) = (.*)")
+
+
+def frame_argv(
+    gdb: str,
+    symbols: SymbolConfig,
+    core: Path,
+    executable: Path | None,
+    frame: int,
+    thread: int | None,
+    modules: list[tuple[Path, int]] | None = None,
+) -> list[str]:
+    """A fixed batch: values are printed with small limits, then one frame's arguments and
+    locals between marker lines. Only the two validated integers are formatted in."""
+    argv = safety_prefix(gdb, symbols) + [
+        "-ex",
+        "set print elements 64",
+        "-ex",
+        "set print repeats 8",
+        "-ex",
+        "set print max-depth 3",
+        "-ex",
+        "set max-value-size 65536",
+    ]
+    if modules:
+        for path, base in modules:
+            argv += ["-ex", f"add-symbol-file {path} -o 0x{base:x}"]
+    elif executable is not None:
+        argv += ["-ex", f"file {executable}"]
+    argv += ["-ex", f"core-file {core}"]
+    if thread is not None:
+        argv += ["-ex", f"thread {int(thread)}"]
+    argv += ["-ex", f"echo {MARKS[0]}\\n", "-ex", f"frame {int(frame)}"]
+    argv += ["-ex", f"echo {MARKS[1]}\\n", "-ex", "info args"]
+    argv += ["-ex", f"echo {MARKS[2]}\\n", "-ex", "info locals"]
+    argv += ["-ex", f"echo {MARKS[3]}\\n", "-ex", "x/4gx $sp"]
+    argv += ["-ex", f"echo {MARKS[4]}\\n"]
+    return argv
+
+
+def parse_variables(text: str, notes: list[str]) -> list[Variable] | None:
+    """`name = value` lines; a value that spans lines is joined. A gdb message such as
+    "No locals." or "No symbol table info available." goes to notes and returns None."""
+    variables: list[Variable] = []
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        if m := _VARIABLE.fullmatch(line):
+            if len(variables) < VARIABLE_LIMIT:
+                variables.append(Variable(name=m[1], value=safe_text(m[2][:VALUE_LIMIT])))
+            continue
+        if variables and line[:1] in (" ", "}"):
+            last = variables[-1]
+            last.value = safe_text((last.value + " " + line.strip())[:VALUE_LIMIT])
+            continue
+        notes.append(safe_text(line.strip()[:200]))
+    if not variables and notes:
+        return None
+    return variables
+
+
+@dataclass
+class FrameOutput:
+    frame_line: str | None = None
+    arguments: list[Variable] | None = None
+    local_vars: list[Variable] | None = None
+    # False when the words at the stack pointer read as all ones: the core holds no stack
+    # memory there, and gdb shows fill bytes as values.
+    stack_readable: bool | None = None
+    thread_missing: bool = False
+    notes: list[str] = field(default_factory=list)
+
+
+_WORD = re.compile(r"0x[0-9a-fA-F]{1,16}")
+
+
+def parse_frame_output(text: str) -> FrameOutput:
+    out = FrameOutput()
+    positions = [text.find(mark) for mark in MARKS]
+    if any(p == -1 for p in positions) or positions != sorted(positions):
+        out.notes.append("gdb did not reach the end of the fixed command list")
+        return out
+    parts = [text[positions[i] + len(MARKS[i]) : positions[i + 1]] for i in range(len(MARKS) - 1)]
+    head, (frame_part, args_part, locals_part, stack_part) = text[: positions[0]], parts
+    for line in head.split("\n"):
+        if re.search(r"Invalid thread ID|Unknown thread", line):
+            out.thread_missing = True
+            out.notes.append(safe_text(line.strip()[:200]))
+    for line in frame_part.split("\n"):
+        if line.startswith("#"):
+            out.frame_line = safe_text(line.strip()[:300])
+        elif re.match(r"\d+\t", line):
+            continue  # gdb echoes the source line from the host's source files
+        elif line.strip():
+            out.notes.append(safe_text(line.strip()[:200]))
+    if out.frame_line is not None and not out.thread_missing:
+        # gdb keeps the previous frame when `frame N` fails; its values would be the wrong ones.
+        out.arguments = parse_variables(args_part, out.notes)
+        out.local_vars = parse_variables(locals_part, out.notes)
+        words = [
+            w for line in stack_part.split("\n") for w in _WORD.findall(line.partition(":")[2])
+        ]
+        if words:
+            out.stack_readable = any(int(w, 16) != 2**64 - 1 for w in words)
+        elif "Cannot access memory" in stack_part:
+            out.stack_readable = False
+    out.notes = list(dict.fromkeys(out.notes))
+    return out
+
+
+async def live_modules(
+    profile: TargetProfile,
+    session: Session,
+    core: str,
+    name: str,
+    record: Record,
+    warnings: list[str],
+) -> list[tuple[Path, int]]:
+    """Load bases for a `name-PID.core` whose process still runs the same executable: dumper
+    as a non-root account writes no link map, so gdb needs them to place the modules."""
+    m = re.fullmatch(r".+-(\d{1,10})\.core", core)
+    if m is None or not 1 <= int(m[1]) <= 2**31 - 1:
+        return []
+    pid = int(m[1])
+    try:
+        raw = await query(session, Command.PROCESS_THREADS, record, pid=pid)
+        executable, threads, _ = parse_threads(raw.stdout, pid)
+        if not threads or PurePosixPath(executable or "").name != name:
+            return []
+        maps = parse_maps((await query(session, Command.PROCESS_MAPS, record, pid=pid)).stdout)
+    except ToolFailure:
+        return []
+    modules = module_files(profile, maps)
+    if modules:
+        warnings.append(
+            f"Module load bases were read from the running PID {pid} now; they match the core "
+            "only if the process has not restarted under the same PID"
+        )
+    return modules
+
+
+async def core_frame_variables(
+    profile: TargetProfile, session: Session, args: FrameVariablesArgs, record: Record
+) -> Envelope[FrameVariablesData]:
+    symbols = profile.symbols
+    if symbols is None or symbols.gdb is None:
+        raise ToolFailure("disabled_on_target", "This target's profile names no host gdb")
+    if args.location == "snapshots":
+        if profile.snapshot_dir is None:
+            raise ToolFailure("configuration_error", "This profile names no snapshot_dir")
+        directory = profile.snapshot_dir
+    else:
+        directory = profile.dump_dir
+    name = args.executable or re.sub(r"(-\d{1,10})?\.core$", "", args.core)
+    binary = find_binary(symbols, name)
+    warnings = ["The core was copied to a private host temp directory and deleted after"]
+    modules: list[tuple[Path, int]] = []
+    if args.location == "snapshots":
+        modules = await live_modules(profile, session, args.core, name, record, warnings)
+    async with session.files() as files:
+        path, size, local, scratch = await copy_core(files, directory, args.core, record)
+    with scratch:
+        record("host_gdb_frame", frame=args.frame, thread=args.thread, modules=len(modules))
+        text = await run_host(
+            frame_argv(symbols.gdb, symbols, local, binary, args.frame, args.thread, modules),
+            cwd=str(local.parent),
+            symbols=symbols,
+        )
+    parsed = parse_frame_output(text)
+    if parsed.thread_missing:
+        raise ToolFailure("thread_not_found", "The core has no thread with this gdb number")
+    arguments, local_vars, notes = parsed.arguments, parsed.local_vars, parsed.notes
+    missing: list[Missing] = []
+    if binary is None and not modules:
+        warnings.append("The executable was not found in the symbols directories")
+    if parsed.frame_line is None:
+        missing.append(
+            Missing(reason="not_found", scope=f"frame {args.frame} in the selected thread")
+        )
+    else:
+        for kind, values in (("arguments", arguments), ("locals", local_vars)):
+            if values is None:
+                missing.append(
+                    Missing(
+                        reason="unsupported_on_target"
+                        if any("symbol table" in n for n in notes)
+                        else "not_found",
+                        scope=f"{kind} of frame {args.frame}: " + "; ".join(notes[:3]),
+                    )
+                )
+    if parsed.stack_readable is False:
+        missing.append(
+            Missing(
+                reason="permission_denied",
+                scope="stack memory at this frame: the core holds none (a non-root dumper "
+                "cannot read it), so stack-held values shown are fill bytes",
+            )
+        )
+        warnings.append(
+            "The core holds no stack memory at this frame (it reads as all ones, seen with a "
+            "non-root dumper): values kept on the stack are fill bytes, not the program's values"
+        )
+    elif any("Cannot access memory" in v.value for v in (arguments or []) + (local_vars or [])):
+        warnings.append(
+            "Some values were not readable: the core holds no memory at their address (seen "
+            "with a non-root dumper)"
+        )
+    return result_for(
+        profile,
+        FrameVariablesData(
+            core=path,
+            executable=safe_text(name),
+            symbol_file=binary.name if binary else None,
+            thread=args.thread,
+            frame=args.frame,
+            frame_line=parsed.frame_line,
+            arguments=arguments,
+            locals=local_vars,
+            stack_readable=parsed.stack_readable,
+            gdb_notes=notes,
+        ),
+        warnings,
+        missing=missing,
     )
 
 
@@ -401,7 +670,7 @@ async def snapshot_backtrace(
         path, size, local, scratch = await copy_core(files, profile.snapshot_dir, name, record)
     with scratch:
         modules = module_files(profile, maps)
-        backtraces, _, gdb_warnings = await run_gdb(profile, local, None, modules, record)
+        backtraces, _, gdb_warnings, missing = await run_gdb(profile, local, None, modules, record)
     warnings.extend(gdb_warnings)
     if not modules:
         warnings.append("No mapped module was found in the symbols directories")
@@ -423,4 +692,5 @@ async def snapshot_backtrace(
             threads=backtraces,
         ),
         warnings,
+        missing=missing,
     )

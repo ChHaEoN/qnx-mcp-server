@@ -44,7 +44,7 @@ async def test_contract_partial_process_data_and_local_filter(setup):
     assert data["data"]["permission_denied"] == 1
     assert data["data"]["returned_threads"] == 1
     assert data["data"]["processes"][0]["threads"][0]["blocked_on"]["peer_pid"] == 804
-    assert data["schema_version"] == "1.2"
+    assert data["schema_version"] == "1.3"
     waits = data["data"]["wait_analysis"]
     assert waits["blocked_threads"] == 1
     assert [(e["source"]["pid"], e["candidate_basis"]) for e in waits["edges"]] == [
@@ -330,7 +330,7 @@ async def test_fake_stdio_subprocess(tmp_path: Path):
     )
     async with Client(params, read_timeout_seconds=15) as client:
         listed = (await client.list_tools()).tools
-        assert len(listed) == 11
+        assert len(listed) == 16
         result = await client.call_tool("system_info")
         data = result.structured_content["data"]
         assert not result.is_error

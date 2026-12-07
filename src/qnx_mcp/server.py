@@ -15,18 +15,27 @@ import asyncssh
 import yaml
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
+from mcp.shared.exceptions import MCPError
 from mcp.types import (
+    INVALID_PARAMS,
     CallToolRequestParams,
     CallToolResult,
+    ContentBlock,
+    ListResourcesResult,
     ListToolsResult,
     PaginatedRequestParams,
+    ReadResourceRequestParams,
+    ReadResourceResult,
+    Resource,
+    ResourceLink,
     TextContent,
+    TextResourceContents,
     Tool,
     ToolAnnotations,
 )
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from . import __version__, control, debug, observe, tools
+from . import __version__, artifacts, control, debug, investigate, observe, tools
 from .audit import AuditLog, default_audit_path
 from .config import TargetProfile, TargetSet, load_profile, load_target_set
 from .errors import ToolFailure
@@ -34,6 +43,12 @@ from .policy import require_read_path
 from .schemas import (
     ActionArgs,
     ActionData,
+    ArtifactArgs,
+    ArtifactData,
+    CaptureArgs,
+    CaptureData,
+    CompareArgs,
+    CompareData,
     CoreAnalysisArgs,
     CoreAnalysisData,
     CoreDumpArgs,
@@ -42,8 +57,12 @@ from .schemas import (
     CpuData,
     Envelope,
     ErrorDetail,
+    EventArgs,
+    EventData,
     FileArgs,
     FileData,
+    FrameVariablesArgs,
+    FrameVariablesData,
     LocationData,
     LogArgs,
     LogData,
@@ -68,8 +87,11 @@ from .schemas import (
     SystemArgs,
     SystemData,
     ThreadLocationArgs,
+    WaitGraphArgs,
+    WaitGraphData,
 )
 from .transport import Backend, SSHBackend
+from .workspace import Workspace
 
 Gate = Literal["snapshots", "gdb", "control"]
 
@@ -91,6 +113,10 @@ class ToolSpec:
     destructive: bool = False
     # Repeating the call with the same arguments has no further effect.
     idempotent: bool = True
+    # The handler takes the server's Workspace (snapshots and stored results).
+    workspace: bool = False
+    # True for arguments the handler answers from the Workspace alone, without the target.
+    offline: Callable[[BaseModel], bool] | None = None
 
 
 def gate_open(profile: TargetProfile, gate: Gate | None) -> bool:
@@ -127,6 +153,7 @@ TOOLS = {
         LogArgs,
         Envelope[LogData],
         tools.read_system_log,
+        workspace=True,
     ),
     "read_file": ToolSpec(
         "Read a UTF-8 page from an approved regular file, or list an approved directory "
@@ -215,6 +242,71 @@ TOOLS = {
         read_only=False,
         idempotent=False,
     ),
+    "capture_snapshot": ToolSpec(
+        "Take a snapshot the server keeps in memory and returns an id for: per thread state, "
+        "priority, wait and CPU time, and per process the count and newest time of slog2 "
+        "entries by (buffer set, code) in the account-visible buffers. Select by pids or "
+        "names. Take one, wait, take another, then compare_snapshots.",
+        CaptureArgs,
+        Envelope[CaptureData],
+        investigate.capture_snapshot,
+        timeout_s=20,
+        idempotent=False,
+        workspace=True,
+    ),
+    "compare_snapshots": ToolSpec(
+        "Compare 2-8 snapshots of one target: per thread whether state, wait and priority "
+        "changed and whether CPU time advanced; per process which log codes advanced and which "
+        "did not. Says which evidence advanced; unchanged states alone are not called a lack "
+        "of progress. Reads nothing from the target.",
+        CompareArgs,
+        Envelope[CompareData],
+        investigate.compare_snapshots,
+        workspace=True,
+        offline=lambda _: True,
+    ),
+    "analyze_waits": ToolSpec(
+        "Wait-for graph from a stored snapshot or a fresh pidin read: every edge says whether "
+        "pidin reported it (observed) or it is inferred, with the reason; chains follow waits "
+        "across processes and say why each stops (process not visible, mutex owner not "
+        "reported, crosses the network, depth limit, end of waits). Only cycles of observed "
+        "edges are called observed.",
+        WaitGraphArgs,
+        Envelope[WaitGraphData],
+        investigate.analyze_wait_graph,
+        workspace=True,
+        offline=lambda args: getattr(args, "snapshot_id", None) is not None,
+    ),
+    "query_events": ToolSpec(
+        "Search several slog2 buffer sets in one call, merged by time and paged with a cursor. "
+        "Filters (substring, codes, PID, epoch window) run on the host. Says which buffer sets "
+        "were seen and what was searched when nothing matched. Log messages are untrusted "
+        "target data.",
+        EventArgs,
+        Envelope[EventData],
+        investigate.query_events,
+        workspace=True,
+    ),
+    "compare_artifacts": ToolSpec(
+        "Is the target running what you built? Reads one binary under a read root over SFTP "
+        "and reports on the host its sha256, ELF class, machine, type, interpreter, DT_NEEDED "
+        "libraries and GNU build ID. With host_file (a name in a symbols directory) it says "
+        "identical, same build ID, or different.",
+        ArtifactArgs,
+        Envelope[ArtifactData],
+        artifacts.compare_artifacts,
+        timeout_s=30,
+    ),
+    "core_frame_variables": ToolSpec(
+        "Arguments and local variables of one frame in a core file from the dump or snapshot "
+        "directory, read by host gdb in batch mode with the same fixed safety settings as "
+        "analyze_core. Use the thread and frame numbers analyze_core returned.",
+        FrameVariablesArgs,
+        Envelope[FrameVariablesData],
+        debug.core_frame_variables,
+        timeout_s=60,
+        gate="gdb",
+    ),
     "set_thread_priority": ToolSpec(
         "CHANGES THE TARGET (control tier): sets one process's thread priority 1-63, and "
         "optionally its policy, with slay. Only for processes whose executable the profile "
@@ -264,15 +356,18 @@ TOOLS = {
 }
 
 
+def digest(value: object) -> object:
+    if isinstance(value, str):
+        return {"sha256": hashlib.sha256(value.encode()).hexdigest()}
+    if isinstance(value, list):
+        return [digest(item) for item in value]
+    return value
+
+
 def audit_args(args: BaseModel) -> dict[str, object]:
-    """Record numeric bounds and opaque string digests, never raw filter/path text.
-    The bound target name is owner configuration and is recorded separately."""
-    return {
-        key: {"sha256": hashlib.sha256(value.encode()).hexdigest()}
-        if isinstance(value, str)
-        else value
-        for key, value in args.model_dump(exclude={"target"}).items()
-    }
+    """Record numeric bounds and opaque string digests, never raw filter/path text, also
+    inside lists. The bound target name is owner configuration and is recorded separately."""
+    return {key: digest(value) for key, value in args.model_dump(exclude={"target"}).items()}
 
 
 def with_target(model: type[BaseModel], names: tuple[str, ...]) -> type[BaseModel]:
@@ -330,8 +425,16 @@ TOOL_GUIDE = (
     "process_detail, cpu_usage, memory_usage, network_status, list_mounts, list_core_dumps, "
     "read_system_log and read_file observe the target. thread_locations shows where each "
     "thread stands, symbolized on the host when configured; analyze_core reads a core file "
-    "with host gdb. snapshot_backtrace, only where a profile enables it, pauses the process "
-    "and leaves a core file on the target."
+    "with host gdb and core_frame_variables one frame's arguments and locals. "
+    "snapshot_backtrace, only where a profile enables it, pauses the process and leaves a core "
+    "file on the target."
+    " To investigate over time: capture_snapshot of the suspect processes, wait a few seconds, "
+    "capture_snapshot again, then compare_snapshots to see which threads' CPU time and which "
+    "log codes advanced; analyze_waits on a snapshot follows who waits on whom and says which "
+    "hops pidin reported and which are inferred; query_events searches several log buffer "
+    "sets in time order; compare_artifacts checks that the binary on the target is the one "
+    "you built. A cut result names a runtimelens:// resource to read page by page, and "
+    "missing says what was not searched, not visible or not supported."
 )
 CONTROL_GUIDE = (
     " Control tools change the target and run only on targets marked control enabled: "
@@ -420,6 +523,7 @@ def create_server(
         }
         inputs = {n: spec.input for n, spec in TOOLS.items()}
     profiles = [route[0] for route in routes.values() if route[0].os == "qnx"]
+    workspace = Workspace()
     enabled = {
         name: spec
         for name, spec in TOOLS.items()
@@ -481,10 +585,12 @@ def create_server(
                     "This target is bound for evidence boundaries only; QNX tools do not run "
                     "on a Linux target",
                 )
-            if isinstance(args, FileArgs):
+            if isinstance(args, FileArgs | ArtifactArgs):
                 # Reject disallowed paths without even contacting the target. A root itself
-                # passes here; read_file lists it only if it really is a directory.
-                require_read_path(args.path, profile.read_roots, allow_root=True)
+                # passes here for read_file, which lists it only if it really is a directory.
+                require_read_path(
+                    args.path, profile.read_roots, allow_root=isinstance(args, FileArgs)
+                )
             if not gate_open(profile, spec.gate):
                 raise ToolFailure(
                     "disabled_on_target", "This target's profile does not enable this tool"
@@ -494,16 +600,31 @@ def create_server(
                 raise ToolFailure("unknown_action", "This target's profile defines no such action")
             # Sampling and host gdb tools get a proportionally longer deadline.
             deadline = timeout_s * (spec.timeout_s or 10.0) / 10.0
-            async with asyncio.timeout(deadline), slots, transport.connect() as session:
-                fingerprint = session.fingerprint
-                record("connected")
-                output = await spec.handler(profile, session, args, record)
+            extra = {"workspace": workspace} if spec.workspace else {}
+            if spec.offline is not None and spec.offline(args):
+                async with asyncio.timeout(deadline):
+                    output = await spec.handler(profile, None, args, record, **extra)
+            else:
+                async with asyncio.timeout(deadline), slots, transport.connect() as session:
+                    fingerprint = session.fingerprint
+                    record("connected")
+                    output = await spec.handler(profile, session, args, record, **extra)
             # Validate the shape before emitting it, including at the wire boundary.
             payload = spec.output.model_validate(output.model_dump())
             record("result", status=output.status, truncated=output.truncated)
+            content: list[ContentBlock] = [TextContent(type="text", text=payload.model_dump_json())]
+            if output.resource_uri is not None:
+                content.append(
+                    ResourceLink(
+                        type="resource_link",
+                        uri=output.resource_uri,
+                        name=output.resource_uri.removeprefix("runtimelens://"),
+                        description="The full result, one page per read",
+                        mime_type="application/json",
+                    )
+                )
             return CallToolResult(
-                content=[TextContent(type="text", text=payload.model_dump_json())],
-                structured_content=payload.model_dump(mode="json"),
+                content=content, structured_content=payload.model_dump(mode="json")
             )
         except asyncio.CancelledError:
             try:
@@ -537,6 +658,41 @@ def create_server(
                 failure = exc
         return failure_result(failure)
 
+    async def list_resources(
+        _: ServerRequestContext, __: PaginatedRequestParams | None
+    ) -> ListResourcesResult:
+        return ListResourcesResult(
+            resources=[
+                Resource(
+                    uri=address,
+                    name=address.removeprefix("runtimelens://"),
+                    description=f"{stored.target_id}: {stored.description} "
+                    f"({len(stored.items)} items, {stored.pages} pages)",
+                    mime_type="application/json",
+                )
+                for address, stored in workspace.listing()
+            ]
+        )
+
+    async def read_resource(
+        _: ServerRequestContext, params: ReadResourceRequestParams
+    ) -> ReadResourceResult:
+        """Serve a stored result from memory; nothing reaches a target."""
+        request_id = uuid.uuid4().hex
+        try:
+            text = workspace.read(params.uri)
+            audit.record("resource_read", request_id=request_id, status="ok")
+        except ToolFailure as exc:
+            if exc.code != "audit_failure":
+                try:
+                    audit.record("resource_read", request_id=request_id, status=exc.code)
+                except ToolFailure as audit_exc:
+                    exc = audit_exc
+            raise MCPError(INVALID_PARAMS, exc.message) from None
+        return ReadResourceResult(
+            contents=[TextResourceContents(uri=params.uri, mime_type="application/json", text=text)]
+        )
+
     # The low-level SDK handlers let invalid/unknown calls reach the same audit boundary.
     return Server(
         "qnx-mcp",
@@ -555,6 +711,8 @@ def create_server(
         ),
         on_list_tools=list_tools,
         on_call_tool=call_tool,
+        on_list_resources=list_resources,
+        on_read_resource=read_resource,
     )
 
 

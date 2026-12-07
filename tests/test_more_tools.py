@@ -31,6 +31,11 @@ BASE_TOOLS = {
     "list_core_dumps",
     "list_mounts",
     "thread_locations",
+    "capture_snapshot",
+    "compare_snapshots",
+    "analyze_waits",
+    "query_events",
+    "compare_artifacts",
 }
 
 
@@ -105,7 +110,11 @@ async def test_listing_advertises_gated_tools_only_when_enabled(setup, symbols):
     enabled = debug_profile(symbols[0], allow_snapshots=True, snapshot_dir="/data/demo/cores")
     async with Client(create_server(enabled, audit, backend)) as client:
         listed = (await client.list_tools()).tools
-    assert {t.name for t in listed} == BASE_TOOLS | {"analyze_core", "snapshot_backtrace"}
+    assert {t.name for t in listed} == BASE_TOOLS | {
+        "analyze_core",
+        "core_frame_variables",
+        "snapshot_backtrace",
+    }
     assert not any(t.annotations.destructive_hint for t in listed)
     writers = {t.name for t in listed if not t.annotations.read_only_hint}
     assert writers == {"snapshot_backtrace"}
