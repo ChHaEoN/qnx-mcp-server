@@ -139,10 +139,10 @@ Checked as `qnxuser` on the x86_64 QEMU guest, on processes the check started:
   which is the likely cause. `set_thread_priority` therefore reports
   `applied: false` there, and priority above the account's limit could not be
   tested. An account granted only the needed abilities was not tried.
-- With `lab_root`, on the same guest: `slay -f -m pid -T TID -P PRIO` changed
-  the thread's priority and `pidin` read it back; slay exits 1 there, the
+- With a privileged lab account, on the same guest:
+  `slay -f -m pid -T TID -P PRIO` changed the thread's priority and `pidin` read it back; slay exits 1 there, the
   number of processes it acted on, which the tools accept. `slay -R` exits 1
-  too, but `pidin` prints no run-mask column even for root, so
+  too, but `pidin` prints no run-mask column for that account either, so
   `set_thread_runmask` still reports `applied: null`.
 - `pidin` prints an empty run-mask column (`%i`) for this account, so
   `set_thread_runmask` reports `applied: null` there.

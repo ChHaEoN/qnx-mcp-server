@@ -1,8 +1,9 @@
 # QNX MCP Server
 
-A read-only MCP server for diagnosing a QNX 8.0 target from a Linux development
-host. The local demo reproduces a real synchronous IPC deadlock in two original
-C programs and shows the wait cycle from structured QNX evidence.
+An MCP server for diagnosing a QNX 8.0 target from a Linux development host.
+It is read-only unless a target profile enables the control tier. The local
+demo reproduces a real synchronous IPC deadlock in two original C programs and
+shows the wait cycle from structured QNX evidence.
 
 ## Why QNX
 
