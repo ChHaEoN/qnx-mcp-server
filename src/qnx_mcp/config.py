@@ -29,6 +29,8 @@ class UtilityPaths(BaseModel):
     dumper: str = "/system/bin/dumper"
     # Control tier only (control.enabled); kill is the target shell's builtin.
     slay: str = "/system/bin/slay"
+    # Linux targets only (os: linux); their uname default is LINUX_UTILITIES's.
+    journalctl: str = "/usr/bin/journalctl"
 
     @field_validator("*")
     @classmethod
@@ -38,6 +40,9 @@ class UtilityPaths(BaseModel):
             raise ValueError("Expected a short absolute utility path")
         return str(path)
 
+
+# Utility defaults a Linux profile starts from; its own utilities entries override them.
+LINUX_UTILITIES = {"uname": "/usr/bin/uname", "journalctl": "/usr/bin/journalctl"}
 
 HostPath = Annotated[str, Field(min_length=1, max_length=1024, pattern=r"^[^\x00-\x1f\x7f:]*$")]
 
@@ -119,7 +124,7 @@ class ControlConfig(BaseModel):
 class TargetProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     target_id: str = Field(default="qemu", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
-    # A Linux target is bound for evidence boundaries only: no QNX command runs there.
+    # A Linux target runs only the tools with a Linux adapter (server.TOOLS[...].linux).
     os: Literal["qnx", "linux"] = "qnx"
     host: str = Field(default="127.0.0.1", pattern=r"^[A-Za-z0-9:][A-Za-z0-9_.:-]{0,252}$")
     port: int = Field(default=22222, ge=1, le=65535)
@@ -142,6 +147,15 @@ class TargetProfile(BaseModel):
     # Lab targets only: allow `user: root` for the control tier, which QNX 8 refuses to a
     # non-root account. Needs control.enabled; every tool then runs as root on this target.
     lab_privileged: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def linux_utility_defaults(cls, data: object) -> object:
+        if isinstance(data, dict) and data.get("os") == "linux":
+            given = data.get("utilities")
+            if given is None or isinstance(given, dict):
+                data = {**data, "utilities": {**LINUX_UTILITIES, **(given or {})}}
+        return data
 
     @field_validator("dump_dir", "snapshot_dir")
     @classmethod

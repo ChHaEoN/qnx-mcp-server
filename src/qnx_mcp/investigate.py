@@ -302,7 +302,7 @@ def code_deltas(snaps: list[Snapshot], pid: int) -> list[CodeDelta]:
 
 
 def evidence_for(
-    threads: list[ThreadDelta], codes: list[CodeDelta], logs_seen: bool
+    threads: list[ThreadDelta], codes: list[CodeDelta], logs_seen: bool, source: str = "slog2"
 ) -> list[Evidence]:
     changed = [t.tid for t in threads if t.state_changed or t.blocked_changed]
     timed = [t for t in threads if t.cpu_advanced is not None]
@@ -340,7 +340,7 @@ def evidence_for(
                 if moved
                 else "no log code advanced"
                 if logs_seen
-                else "no slog2 entry of this process was visible in any snapshot"
+                else f"no {source} entry of this process was visible in any snapshot"
             ),
         ),
     ]
@@ -394,7 +394,7 @@ async def compare_snapshots(
         threads = [thread_delta(snaps, pid, tid) for tid in tids]
         codes = code_deltas(snaps, pid)
         logs_seen = any(pid in s.logs and s.logs[pid] for s in snaps)
-        evidence = evidence_for(threads, codes, logs_seen)
+        evidence = evidence_for(threads, codes, logs_seen, snaps[0].log_source)
         deltas.append(
             ProcessDelta(
                 pid=pid,

@@ -55,6 +55,9 @@ class Command(StrEnum):
     SET_RUNMASK = "slay_runmask"
     SIGNAL = "kill_signal"
     ACTION = "profile_action"
+    # Linux targets only (profile os: linux). Neither takes any argument.
+    LINUX_UNAME = "linux_uname"
+    JOURNAL = "journalctl_json"
 
 
 class Signal(StrEnum):
@@ -103,6 +106,10 @@ PID_COMMANDS = frozenset(
     }
 )
 MAX_PID = 2**31 - 1
+LINUX_COMMANDS = frozenset({Command.LINUX_UNAME, Command.JOURNAL})
+# The newest journal entries, newest first, so a byte limit drops the oldest; fixed fields.
+JOURNAL_ENTRIES = 5000
+JOURNAL_FIELDS = "MESSAGE,PRIORITY,_PID,TID,SYSLOG_IDENTIFIER,_COMM,_SYSTEMD_UNIT"
 
 
 def bounded(value: object, low: int, high: int, what: str) -> int:
@@ -156,6 +163,8 @@ def command_line(
         raise ToolFailure("internal_error", "Command and control arguments do not match")
     if pid is not None and (type(pid) is not int or not 1 <= pid <= MAX_PID):
         raise ToolFailure("invalid_arguments", "PID must be a positive integer")
+    if (command in LINUX_COMMANDS) != (profile.os == "linux"):
+        raise ToolFailure("internal_error", "Command does not apply to this target's OS")
     if control is not None:
         return control_line(profile, command, pid, control)
     u = profile.utilities
@@ -186,6 +195,18 @@ def command_line(
             Command.PROCESS_REGS: (u.pidin, *target, "regs"),
             Command.PROCESS_MAPS: (u.pidin, *target, "mem"),
             Command.PROCESS_RUNMASK: (u.pidin, *target, "-F", RUNMASK_FORMAT),
+            Command.LINUX_UNAME: (u.uname, "-srm"),
+            Command.JOURNAL: (
+                u.journalctl,
+                "-o",
+                "json",
+                "--no-pager",
+                "-q",
+                "-r",
+                "-n",
+                str(JOURNAL_ENTRIES),
+                f"--output-fields={JOURNAL_FIELDS}",
+            ),
         }[command]
     return "LC_ALL=C " + shlex.join(argv)
 
@@ -210,6 +231,7 @@ class Files(Protocol):
     async def realpath(self, path: str) -> str: ...
     async def read(self, path: str, offset: int, size: int) -> bytes: ...
     async def listdir(self, path: str, limit: int) -> tuple[list[tuple[str, Entry]], bool]: ...
+    async def readlink(self, path: str) -> str: ...
 
 
 class Session(Protocol):
@@ -264,6 +286,11 @@ class SFTPFiles:
             raise ToolFailure("path_denied", "Target did not return a canonical text path")
         return resolved
 
+    async def readlink(self, path: str) -> str:
+        """A symlink's target text; used for /proc/PID/fd entries, never to follow them."""
+        target = await self.client.readlink(path.encode())
+        return target.decode("utf-8", "backslashreplace") if isinstance(target, bytes) else target
+
     async def read(self, path: str, offset: int, size: int) -> bytes:
         async with self.client.open(path, "rb", block_size=32 * 1024, max_requests=1) as file:
             return await file.read(size, offset)
@@ -284,7 +311,9 @@ class AsyncSession:
     async def run(
         self, command: Command, pid: int | None = None, control: Control | None = None
     ) -> CommandResult:
-        limit = LOG_LIMIT if command in (Command.LOG, Command.MEMORY) else STREAM_LIMIT
+        limit = (
+            LOG_LIMIT if command in (Command.LOG, Command.MEMORY, Command.JOURNAL) else STREAM_LIMIT
+        )
         async with self.connection.create_process(
             command_line(self.profile, command, pid, control), encoding=None, request_pty=False
         ) as proc:

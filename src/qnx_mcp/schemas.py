@@ -174,7 +174,7 @@ class Capabilities(BaseModel):
 
 
 class SystemData(BaseModel):
-    os: Literal["QNX"] = "QNX"
+    os: Literal["QNX", "Linux"] = "QNX"
     release: str
     machine: str
     arch: Literal["x86_64", "aarch64"]

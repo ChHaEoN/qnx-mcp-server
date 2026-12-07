@@ -53,6 +53,7 @@ class FakeFiles:
         self.reads: list[tuple[str, int, int]] = []
         self.listings: list[str] = []
         self.denied: set[str] = set()
+        self.links: dict[str, str] = {}
         self.add("/data/demo/probe.txt", b"original synthetic marker\n")
 
     def add(self, path: str, content: bytes, mtime: int | None = None) -> None:
@@ -70,6 +71,11 @@ class FakeFiles:
     async def read(self, path: str, offset: int, size: int) -> bytes:
         self.reads.append((path, offset, size))
         return self.contents[path][offset : offset + size]
+
+    async def readlink(self, path: str) -> str:
+        if path not in self.links:
+            raise asyncssh.SFTPNoSuchFile("synthetic")
+        return self.links[path]
 
     async def listdir(self, path: str, limit: int) -> tuple[list[tuple[str, Entry]], bool]:
         """Children in insertion order, like an unsorted readdir, stopping after the limit."""

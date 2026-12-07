@@ -45,6 +45,8 @@ class Snapshot:
     selected: list[int]
     cpu_seconds: dict[tuple[int, int], float]
     logs: dict[int, dict[LogKey, LogTally]]
+    # Where the log tallies came from: "slog2" on QNX, "journald" on Linux.
+    log_source: str = "slog2"
 
 
 @dataclass
