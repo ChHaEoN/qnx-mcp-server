@@ -139,6 +139,7 @@ A's thread 2 is idle on channel 6, and `peer_tid` stays null because `pidin` giv
 
 The [instrument-cluster freeze](examples/cluster_freeze/README.md) simulates a
 cockpit whose radar fault freezes the whole cluster.
+The [cluster-freeze codelab](docs/tutorial-cluster-freeze.md) walks through it step by step, from a fresh SDP to a diagnosis in an MCP client.
 
 [Manual verification](docs/manual-testing.md) describes the tested QEMU paths
 and the separate SDK-free checks. [Demo storyboard](docs/demo.md) is a recording

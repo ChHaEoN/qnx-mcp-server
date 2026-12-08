@@ -5,6 +5,7 @@ safety claim. The instrument cluster shows speed, gear and the forward-collision
 warning (FCW) status. After a few frames, the front radar's simulated front end
 stops. The radar only feeds ADAS, yet the whole cluster freezes, speedometer
 included, while `vehicle_fusion` keeps logging `heartbeat N: vehicle_fusion alive`.
+For a step-by-step walkthrough with checkpoints, see the [codelab](../../docs/tutorial-cluster-freeze.md).
 
 ```text
 cluster_display ── GET_PANEL / GET_TELLTALES ──> vehicle_fusion ── GET_OBJECTS ──> radar_svc
