@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "qnx-mcp-server"
 version = "0.1.0"
-description = "Read-only QNX 8.0 diagnostics over MCP and SSH"
+description = "RuntimeLens: QNX 8.0 diagnostics over MCP and SSH, read-only by default"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
