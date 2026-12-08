@@ -140,6 +140,6 @@ ssh -F "$work/ssh.conf" qnx-mcp-demo \
 Expect `ADAS FCW UNAVAILABLE` in the later frames and a final `DEMO_OK` line.
 Have the assistant read `fixed-run.txt` and confirm that the cockpit processes
 have exited. The timeout does not cancel the radar's pending request.
-`radar_svc` logs an error if a late reply finds the requester gone; this sample
+`radar_svc` logs a warning (code 32) if a late reply finds the requester gone; this sample
 never exercises that path. `--healthy` shows that the bug stays hidden while the
 radar answers.

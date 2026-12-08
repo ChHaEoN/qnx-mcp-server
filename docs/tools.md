@@ -110,7 +110,7 @@ control:
   processes: [diag_svc, cluster_display]    # executable base names it may act on
   actions:                      # owner-written commands; run_action names one
     restart_cockpit:
-      argv: [./cockpit_launch, --starve-fixed]
+      argv: [./cockpit_launch, --fixed]
       cwd: /data/home/qnxuser/app       # optional; absolute, not /dev or /proc
       detach: true              # start in the background and return its PID
 utilities:
