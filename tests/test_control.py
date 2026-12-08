@@ -104,6 +104,7 @@ async def test_set_thread_priority_reads_the_change_back(setup):
         )
     out = data(result)
     assert out["applied"] and out["requested"] == "8r" and out["executable"] == "/data/demo/client"
+    assert out["slay_matched"] == 1
     assert out["command"] == "LC_ALL=C /system/bin/slay -f -m pid -T 2 -P 8r 701"
     assert backend.lines == [out["command"]]
     second = next(t for t in out["threads"] if t["tid"] == 2)
@@ -121,7 +122,7 @@ async def test_set_thread_priority_reports_a_change_that_did_not_apply(setup):
     async with Client(create_server(profile, audit, backend)) as client:
         result = await client.call_tool("set_thread_priority", {"pid": 701, "priority": 30})
     out = data(result)
-    assert not out["applied"] and out["exit_code"] == 0
+    assert not out["applied"] and out["slay_matched"] == 0
     assert out["command"] == "LC_ALL=C /system/bin/slay -f -m pid -P 30 701"
     assert result.structured_content["status"] == "partial"
     assert any(

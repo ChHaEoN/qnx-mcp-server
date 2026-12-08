@@ -163,7 +163,7 @@ async def set_thread_priority(
             tid=args.tid,
             requested=f"{args.priority}{letter or ''}",
             command=command_line(profile, Command.SET_PRIORITY, args.pid, control),
-            exit_code=result.exit_code,
+            slay_matched=result.exit_code,
             applied=applied,
             threads=changes(before, after),
             side_effects=[
@@ -227,7 +227,7 @@ async def set_thread_runmask(
             tid=args.tid,
             requested=wanted,
             command=command_line(profile, Command.SET_RUNMASK, args.pid, control),
-            exit_code=result.exit_code,
+            slay_matched=result.exit_code,
             applied=applied,
             read_back=masks,
             side_effects=[

@@ -539,7 +539,10 @@ class PriorityData(BaseModel):
     tid: int | None
     requested: str
     command: str
-    exit_code: int | None
+    # slay's exit status is the number of processes it changed, not an error code.
+    slay_matched: int | None = Field(
+        description="Processes slay changed (its exit status): 1 is the target, 0 is none"
+    )
     applied: bool
     threads: list[ThreadChange]
     side_effects: list[str]
@@ -557,7 +560,10 @@ class RunmaskData(BaseModel):
     tid: int | None
     requested: str
     command: str
-    exit_code: int | None
+    # slay's exit status is the number of processes it changed, not an error code.
+    slay_matched: int | None = Field(
+        description="Processes slay changed (its exit status): 1 is the target, 0 is none"
+    )
     # None when the account cannot read run masks back.
     applied: bool | None
     read_back: list[ThreadMask]
